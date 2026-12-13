@@ -1,10 +1,13 @@
 """Series, episodios y producción. No depende de la GPU: el motor se recibe como parámetro."""
+import hashlib
 import json
+import math
 import os
 import re
 import subprocess
 import time
 import unicodedata
+import wave
 
 FPS = 24
 FORMATOS = {
@@ -13,6 +16,26 @@ FORMATOS = {
     "Horizontal rápido": (960, 544),
     "Vertical rápido": (544, 960),
 }
+
+# Voces fijas: (modelo de Piper, hablante, tono). El tono convierte una voz en otra distinta.
+_MX_A = "es/es_MX/claude/high/es_MX-claude-high"
+_MX_B = "es/es_MX/ald/medium/es_MX-ald-medium"
+_ES_A = "es/es_ES/sharvard/medium/es_ES-sharvard-medium"
+_ES_B = "es/es_ES/davefx/medium/es_ES-davefx-medium"
+VOCES = {
+    "Mujer (México)": (_MX_A, None, 1.0),
+    "Hombre (México)": (_MX_B, None, 1.0),
+    "Niña": (_MX_A, None, 1.22),
+    "Niño": (_MX_B, None, 1.3),
+    "Mujer (España)": (_ES_A, 1, 1.0),
+    "Hombre (España)": (_ES_B, None, 1.0),
+    "Anciana": (_ES_A, 1, 0.9),
+    "Anciano": (_ES_A, 0, 0.88),
+    "Villano grave": (_ES_B, None, 0.8),
+    "Monstruo": (_MX_B, None, 0.68),
+    "Criatura pequeña": (_MX_A, None, 1.45),
+}
+PRODUCIDO = ("cuadro", "clip", "ultimo", "intento", "segundos_reales")
 
 
 def slug(texto):
@@ -71,7 +94,22 @@ class Serie:
                 return p
         return None
 
-    def poner_personaje(self, nombre, descripcion, imagen):
+    def voz_de(self, nombre):
+        """La voz elegida del personaje; si no tiene, una según su lugar en el reparto."""
+        p = self.personaje(nombre)
+        if p and p.get("voz") in VOCES:
+            return p["voz"]
+        posicion = self.datos["personajes"].index(p) if p else 0
+        return list(VOCES)[posicion % len(VOCES)]
+
+    def poner_voz(self, nombre, voz):
+        p = self.personaje(nombre)
+        if not p or voz not in VOCES:
+            raise ValueError("Elige un personaje que exista y una voz de la lista.")
+        p["voz"] = voz
+        self.guardar()
+
+    def poner_personaje(self, nombre, descripcion, imagen, voz=None):
         if not slug(nombre) or not (descripcion or "").strip():
             raise ValueError("El personaje necesita nombre y descripción.")
         p = self.personaje(nombre)
@@ -79,6 +117,8 @@ class Serie:
             p = {}
             self.datos["personajes"].append(p)
         p.update(nombre=nombre.strip(), descripcion=descripcion.strip(), imagen=imagen)
+        if voz in VOCES:
+            p["voz"] = voz
         self.guardar()
 
     # ---------------- episodios
@@ -103,7 +143,7 @@ class Serie:
             igual = bool(antes) and all(antes.get(k) == v for k, v in escena.items())
             # una escena que continúa otra depende de que la anterior no haya cambiado
             if igual and (not escena["continuar"] or igual_hasta_aqui):
-                escena.update({k: antes[k] for k in ("cuadro", "clip", "ultimo", "intento") if k in antes})
+                escena.update({k: antes[k] for k in PRODUCIDO if k in antes})
                 igual_hasta_aqui = True
             else:
                 igual_hasta_aqui = False
@@ -126,7 +166,7 @@ class Serie:
             escena = ep["escenas"][i]
             if i > indice - 1 and not escena["continuar"]:
                 break
-            for clave in ("cuadro", "clip", "ultimo"):
+            for clave in ("cuadro", "clip", "ultimo", "segundos_reales"):
                 escena.pop(clave, None)
         escena = ep["escenas"][indice - 1]
         escena["intento"] = escena.get("intento", 0) + 1  # cambia la semilla
@@ -172,7 +212,7 @@ def validar_guion(guion):
 
 
 def guion_editable(episodio):
-    ocultas = ("cuadro", "clip", "ultimo", "intento")
+    ocultas = PRODUCIDO
     limpio = {
         "titulo": episodio["titulo"], "resumen": episodio["resumen"],
         "escenas": [{k: v for k, v in e.items() if k not in ocultas} for e in episodio["escenas"]],
@@ -251,7 +291,10 @@ def prompt_video(serie, escena):
     partes = [serie.datos["estilo"], escena["accion"], escena["camara"]]
     partes += [f"{p['nombre']}: {p['descripcion']}" for p in reparto_de(serie, escena)]
     texto = ". ".join(x.strip().rstrip(".") for x in partes if x.strip()) + "."
-    if escena["dialogo"]:
+    if escena["dialogo"] and serie.datos.get("voces", True):
+        # la voz se pone después; el modelo solo mueve la boca y hace el sonido ambiente
+        texto += f' {escena["hablante"] or "The character"} is talking, mouth moving naturally. Only soft ambient sound.'
+    elif escena["dialogo"]:
         texto += f' {escena["hablante"] or "The character"} says in Spanish, "{escena["dialogo"]}"'
     else:
         texto += " No one speaks, only ambient sound."
@@ -287,6 +330,10 @@ def producir_episodio(serie, motor, numero, avisar, cancelado=lambda: False):
             return None
         if escena.get("clip") and os.path.exists(escena["clip"]):
             continue
+        dura = escena["segundos"]
+        voz = voz_de_escena(serie, motor, numero, i)
+        if voz:
+            dura = max(dura, min(8, math.ceil(duracion_wav(voz) + 0.6)))
         inicio = escena.get("cuadro") or serie.cuadro_previo(numero, i)
         if not inicio or not os.path.exists(inicio):
             raise ValueError(f"La escena {i + 1} no tiene imagen inicial. Quita 'continuar' o produce la anterior.")
@@ -295,22 +342,78 @@ def producir_episodio(serie, motor, numero, avisar, cancelado=lambda: False):
         ultimo = serie.ruta(f"ep{int(numero):02d}", f"escena{i + 1:02d}_fin.png")
         semilla = serie.datos["semilla"] + int(numero) * 100 + i + 1000 * escena.get("intento", 0)
         terminado = motor.animar(
-            prompt_video(serie, escena), inicio, serie.tamano, escena["segundos"], semilla, clip, ultimo,
+            prompt_video(serie, escena), inicio, serie.tamano, dura, semilla, clip, ultimo,
             lambda parte, i=i: avisar(f"Animando escena {i + 1} de {total}", 100 * (i + parte) / total),
         )
         if not terminado:
             return None
-        escena.update(clip=clip, ultimo=ultimo)
+        escena.update(clip=clip, ultimo=ultimo, segundos_reales=dura)
         serie.guardar()
     avisar("Uniendo las escenas", 99)
     srt = serie.ruta(f"ep{int(numero):02d}", "episodio.srt")
     hay_texto = escribir_subtitulos(ep, srt)
+    clips = []
+    for i, escena in enumerate(ep["escenas"]):
+        voz = voz_de_escena(serie, motor, numero, i)
+        if voz:
+            mezclado = serie.ruta(f"ep{int(numero):02d}", f"escena{i + 1:02d}_voz.mp4")
+            mezclar_voz(escena["clip"], voz, serie.datos.get("vol_ambiente", 0.2), mezclado)
+            clips.append(mezclado)
+        else:
+            clips.append(escena["clip"])
+    musica = serie.datos.get("musica")
     ep["video"] = unir(
-        [e["clip"] for e in ep["escenas"]], serie.ruta(f"ep{int(numero):02d}", "episodio.mp4"), serie.tamano,
+        clips, serie.ruta(f"ep{int(numero):02d}", "episodio.mp4"), serie.tamano,
         srt if hay_texto and serie.datos.get("subtitulos") else None,
+        musica if musica and os.path.exists(musica) else None, serie.datos.get("vol_musica", 0.15),
     )
     serie.guardar()
     return ep["video"]
+
+
+# -------------------------------------------------------------------- sonido
+
+def voz_de_escena(serie, motor, numero, indice):
+    """Genera (o reutiliza) el diálogo hablado de una escena. None si no hace falta."""
+    escena = serie.episodio(numero)["escenas"][indice]
+    if not serie.datos.get("voces", True) or not escena["dialogo"]:
+        return None
+    voz = serie.voz_de(escena["hablante"])
+    huella = hashlib.sha1(f"{voz}|{escena['dialogo']}".encode()).hexdigest()[:10]
+    destino = serie.ruta(f"ep{int(numero):02d}", f"voz{indice + 1:02d}_{huella}.wav")
+    if not os.path.exists(destino):
+        motor.voz(escena["dialogo"], voz, destino)
+    return destino
+
+
+def duracion_wav(ruta):
+    with wave.open(ruta) as w:
+        return w.getnframes() / w.getframerate()
+
+
+def duracion_video(ruta):
+    r = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", ruta],
+                       capture_output=True, text=True, check=True)
+    return float(r.stdout.strip())
+
+
+def _ffmpeg(argumentos):
+    r = subprocess.run(["ffmpeg", "-y", "-loglevel", "error", *argumentos], capture_output=True, text=True)
+    if r.returncode:
+        raise RuntimeError(f"ffmpeg falló: {r.stderr[-300:]}")
+
+
+def mezclar_voz(clip, voz, vol_ambiente, destino):
+    """Pone la voz encima del sonido ambiente. Si no cabe en la escena, la acelera un poco."""
+    sitio = max(0.5, duracion_video(clip) - 0.35)
+    rapidez = min(1.4, max(1.0, duracion_wav(voz) / sitio))
+    mezcla = (
+        f"[0:a]volume={float(vol_ambiente):.2f},aresample=48000,aformat=channel_layouts=stereo[fondo];"
+        f"[1:a]atempo={rapidez:.3f},aresample=48000,aformat=channel_layouts=stereo,adelay=250|250[habla];"
+        "[fondo][habla]amix=inputs=2:duration=first:normalize=0[a]"
+    )
+    _ffmpeg(["-i", clip, "-i", voz, "-filter_complex", mezcla, "-map", "0:v", "-map", "[a]",
+             "-c:v", "copy", "-c:a", "aac", destino])
 
 
 def _marca(segundos):
@@ -322,7 +425,7 @@ def escribir_subtitulos(episodio, destino):
     """Crea el .srt con los diálogos. Devuelve False si nadie habla."""
     bloques, t = [], 0.0
     for e in episodio["escenas"]:
-        dura = (e["segundos"] * FPS + 1) / FPS
+        dura = (e.get("segundos_reales", e["segundos"]) * FPS + 1) / FPS
         if e["dialogo"]:
             bloques.append(f"{len(bloques) + 1}\n{_marca(t + 0.2)} --> {_marca(t + dura - 0.1)}\n{e['dialogo']}\n")
         t += dura
@@ -331,7 +434,7 @@ def escribir_subtitulos(episodio, destino):
     return bool(bloques)
 
 
-def unir(clips, destino, tamano, subtitulos=None):
+def unir(clips, destino, tamano, subtitulos=None, musica=None, vol_musica=0.15):
     lista = destino + ".txt"
     with open(lista, "w", encoding="utf-8") as f:
         for c in clips:
@@ -341,11 +444,19 @@ def unir(clips, destino, tamano, subtitulos=None):
     ajuste = (f"scale={ancho}:{alto}:force_original_aspect_ratio=decrease,"
               f"pad={ancho}:{alto}:(ow-iw)/2:(oh-ih)/2,setsar=1")
 
+    fondo, mapas = [], []
+    if musica:
+        fondo = ["-stream_loop", "-1", "-i", os.path.abspath(musica)]
+        mezcla = (f"[1:a]volume={float(vol_musica):.2f},aresample=48000,aformat=channel_layouts=stereo[m];"
+                  "[0:a]aresample=48000,aformat=channel_layouts=stereo[v];"
+                  "[v][m]amix=inputs=2:duration=first:normalize=0[a]")
+        mapas = ["-filter_complex", mezcla, "-map", "0:v", "-map", "[a]"]
+
     def correr(filtro):
         # se ejecuta dentro de la carpeta para no tener que escapar rutas en el filtro
         return subprocess.run(
             ["ffmpeg", "-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", os.path.abspath(lista),
-             "-vf", filtro, "-c:v", "libx264", "-pix_fmt", "yuv420p", "-r", str(FPS), "-c:a", "aac",
+             *fondo, *mapas, "-vf", filtro, "-c:v", "libx264", "-pix_fmt", "yuv420p", "-r", str(FPS), "-c:a", "aac",
              os.path.abspath(destino)],
             capture_output=True, text=True, cwd=os.path.dirname(os.path.abspath(destino)),
         )

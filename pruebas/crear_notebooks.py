@@ -23,7 +23,7 @@ p = torch.cuda.get_device_properties(0)
 print(p.name, round(p.total_memory / 1e9), "GB")"""
 
 INSTALAR = """#@title 2. Instalar (2-3 minutos)
-%pip install -q -U "diffusers==0.43.0" "transformers>=5.5,<6" accelerate "bitsandbytes>=0.46" "gradio>=5.11" av ftfy sentencepiece
+%pip install -q -U "diffusers==0.43.0" "transformers>=5.5,<6" accelerate "bitsandbytes>=0.46" "gradio>=5.11" "piper-tts>=1.9" av ftfy sentencepiece
 !mkdir -p /content/estudio"""
 
 OPCIONES = """#@title 3. Opciones
@@ -58,7 +58,7 @@ def code(t, form=True):
 
 
 celdas = [md(INTRO), code(GPU), code(INSTALAR), code(OPCIONES), md("**4. Código del estudio** (no hace falta tocarlo)")]
-for nombre in ("serie.py", "motor.py", "web.py"):
+for nombre in ("serie.py", "voz.py", "motor.py", "web.py"):
     with open(os.path.join(RAIZ, "estudio", nombre), encoding="utf-8") as f:
         fuente = f.read()
     ast.parse(fuente)

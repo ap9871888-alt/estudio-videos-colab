@@ -5,7 +5,7 @@ Dos notebooks para Colab con GPU (probado el código de la lógica con modelos s
 | Notebook | Para qué |
 |---|---|
 | [notebooks/generador_videos.ipynb](notebooks/generador_videos.ipynb) | Videos sueltos desde texto o foto, con cola, porcentaje y monitor de GPU/RAM |
-| [notebooks/estudio_series.ipynb](notebooks/estudio_series.ipynb) | Series por episodios: personajes fijos, guion con memoria, voz, subtítulos, temporada automática y apagado al terminar |
+| [notebooks/estudio_series.ipynb](notebooks/estudio_series.ipynb) | Series por episodios: personajes fijos, guion con memoria, voces fijas por personaje, música, subtítulos, temporada automática y apagado al terminar |
 
 ## Abrir directo en Colab
 
@@ -22,7 +22,7 @@ Sube el notebook a [Colab](https://colab.research.google.com), elige **A100** o 
 - El guionista recibe la premisa, el reparto y el resumen de los episodios anteriores.
 - Una escena puede empezar en el último cuadro de la anterior, incluso del episodio pasado.
 
-La coherencia no es perfecta: la cara puede variar un poco y la voz puede cambiar entre escenas.
+La coherencia visual no es perfecta: la cara puede variar un poco. Con las voces fijas cada personaje suena siempre igual, pero la boca no queda sincronizada con exactitud.
 
 ## Modelos (se descargan de Hugging Face, no van en este repositorio)
 
@@ -32,6 +32,8 @@ La coherencia no es perfecta: la cara puede variar un poco y la voz puede cambia
 | [LTX 2.3 destilado, 4 bits](https://huggingface.co/OzzyGT/LTX-2.3-Distilled-bnb-nf4) | video con audio | [LTX-2 Community](https://huggingface.co/Lightricks/LTX-2.3/blob/main/LICENSE) |
 | [FLUX.2 klein 4B](https://huggingface.co/black-forest-labs/FLUX.2-klein-4B) | personajes y cuadros | Apache 2.0 |
 | [Qwen3 8B](https://huggingface.co/Qwen/Qwen3-8B) | guion | Apache 2.0 |
+| [ACE-Step 1.5](https://huggingface.co/ACE-Music/acestep-v15-xl-turbo-diffusers) | música | MIT |
+| [Piper](https://github.com/OHF-Voice/piper1-gpl) y [sus voces](https://huggingface.co/rhasspy/piper-voices) | voces | programa GPL-3.0; cada voz trae su propia licencia |
 
 ## Desarrollo
 

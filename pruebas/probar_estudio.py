@@ -5,6 +5,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import wave
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "estudio"))
 import serie as s
@@ -14,6 +15,15 @@ class MotorFalso:
     def __init__(self):
         self.imagenes, self.videos, self.mensajes = [], [], []
         self.respuestas = []
+        self.voces = []
+
+    def voz(self, texto, voz, destino):
+        self.voces.append((texto, voz))
+        with wave.open(destino, "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(22050)
+            w.writeframes(bytes(2 * 22050 * 5))  # 5 segundos
 
     def escribir(self, mensajes):
         self.mensajes = mensajes
@@ -44,7 +54,7 @@ raiz = tempfile.mkdtemp()
 try:
     assert shutil.which("ffmpeg"), "falta ffmpeg"
     serie = s.Serie(raiz, "Las Aventuras de Lúna")
-    serie.datos.update(premisa="Una niña exploradora", estilo="2D anime")
+    serie.datos.update(premisa="Una niña exploradora", estilo="2D anime", voces=False)
     serie.poner_personaje("Luna", "girl, yellow raincoat", "/ref/luna.png")
     assert s.Serie.lista(raiz) == ["Las Aventuras de Lúna"]
 
@@ -115,5 +125,28 @@ try:
     srt = open(serie.ruta("ep03", "episodio.srt"), encoding="utf-8").read()
     assert "00:00:00,200 --> " in srt and "¡Mira!" in srt
     print("temporada y subtítulos: OK")
+
+    # voces fijas: se generan antes de animar, alargan la escena y se mezclan con música
+    musica = serie.ruta("musica.wav")
+    motor.voz("x", "Niña", musica)
+    motor.voces.clear()
+    serie.datos.update(voces=True, musica=musica, subtitulos=False)
+    serie.poner_voz("Luna", "Niña")
+    motor.respuestas = [json.dumps(guion(False, True))]
+    s.escribir_episodio(serie, motor, 10, "", 2)
+    motor.videos.clear()
+    video = s.producir_episodio(serie, motor, 10, lambda *a: None)
+    ep = serie.episodio(10)
+    assert motor.voces == [("¡Mira!", "Niña")] * 2, motor.voces
+    assert [e["segundos_reales"] for e in ep["escenas"]] == [6, 6]  # 5 s de voz + margen
+    assert "says in Spanish" not in motor.videos[0][0] and "is talking" in motor.videos[0][0]
+    assert os.path.exists(serie.ruta("ep10", "escena01_voz.mp4")) and os.path.getsize(video) > 0
+    # cambiar la voz no vuelve a animar, solo rehace el audio
+    serie.poner_voz("Luna", "Monstruo")
+    motor.videos.clear()
+    motor.voces.clear()
+    s.producir_episodio(serie, motor, 10, lambda *a: None)
+    assert motor.videos == [] and motor.voces[0][1] == "Monstruo"
+    print("voces y música: OK")
 finally:
     shutil.rmtree(raiz)

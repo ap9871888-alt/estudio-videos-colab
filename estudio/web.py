@@ -12,7 +12,7 @@ import gradio as gr
 import psutil
 
 from motor import Motor
-from serie import (FORMATOS, Serie, crear_cuadros, escribir_episodio, guion_editable, leer_json,
+from serie import (FORMATOS, VOCES, Serie, crear_cuadros, escribir_episodio, guion_editable, leer_json,
                    producir_episodio, producir_temporada, slug, unir_temporada)
 
 RAIZ = os.environ.get("CARPETA_SERIES", "/content/series")
@@ -161,7 +161,72 @@ def ver_episodio(serie_nombre, numero):
     return guion_editable(ep), (video if video and os.path.exists(video) else None), cuadros
 
 
-def crear_personaje(serie_nombre, nombre, descripcion, foto):
+def probar_voz(voz):
+    destino = os.path.join(RAIZ, f"prueba_de_voz_{list(VOCES).index(voz)}.wav")  # un archivo por voz
+    motor.voz("Hola, así voy a sonar en tu serie. ¿Qué te parece?", voz, destino)
+    return destino
+
+
+def guardar_voz(serie_nombre, nombre, voz):
+    seguro(lambda: abrir(serie_nombre).poner_voz(nombre, voz))
+    gr.Info(f"{nombre} ahora usa la voz «{voz}». Vuelve a producir para escucharla.")
+
+
+def lista_voces(serie_nombre):
+    if not serie_nombre:
+        return ""
+    s = cargar(serie_nombre)
+    return "\n".join(f"- **{p['nombre']}**: {s.voz_de(p['nombre'])}" for p in s.datos["personajes"])
+
+
+def ver_sonido(serie_nombre):
+    d = cargar(serie_nombre).datos if serie_nombre else {}
+    musica = d.get("musica")
+    return (d.get("voces", True), d.get("vol_ambiente", 0.2), d.get("vol_musica", 0.15),
+            musica if musica and os.path.exists(musica) else None)
+
+
+def guardar_sonido(serie_nombre, voces, vol_ambiente, vol_musica):
+    s = seguro(lambda: abrir(serie_nombre))
+    s.datos.update(voces=bool(voces), vol_ambiente=float(vol_ambiente), vol_musica=float(vol_musica))
+    s.guardar()
+    gr.Info("Sonido guardado")
+
+
+def poner_musica(serie_nombre, archivo):
+    s = seguro(lambda: abrir(serie_nombre))
+    if not archivo:
+        raise gr.Error("Sube primero un archivo de música.")
+    destino = s.ruta("musica" + os.path.splitext(archivo)[1].lower())
+    shutil.copy(archivo, destino)
+    s.datos["musica"] = destino
+    s.guardar()
+    gr.Info("Música puesta. Se oirá en los episodios que produzcas.")
+    return destino
+
+
+def quitar_musica(serie_nombre):
+    s = seguro(lambda: abrir(serie_nombre))
+    s.datos.pop("musica", None)
+    s.guardar()
+    return None
+
+
+def componer_musica(serie_nombre, descripcion, segundos):
+    s = seguro(lambda: abrir(serie_nombre))
+    if not (descripcion or "").strip():
+        raise gr.Error("Describe la música que quieres.")
+
+    def hacer():
+        destino = s.ruta("musica.wav")
+        motor.musica(descripcion, segundos, destino)
+        s.datos["musica"] = destino
+        s.guardar()
+
+    encolar("Música de la serie", hacer)
+
+
+def crear_personaje(serie_nombre, nombre, descripcion, foto, voz):
     s = seguro(lambda: abrir(serie_nombre))
     if not nombre.strip() or not descripcion.strip():
         raise gr.Error("El personaje necesita nombre y descripción.")
@@ -174,7 +239,7 @@ def crear_personaje(serie_nombre, nombre, descripcion, foto):
             prompt = (f"{s.datos['estilo']}. Character reference of {nombre}: {descripcion}. "
                       "Full body, front view, neutral pose, plain light background.")
             motor.imagen(prompt, [], (1024, 1024), secrets.randbelow(2**31), destino)
-        s.poner_personaje(nombre, descripcion, destino)
+        s.poner_personaje(nombre, descripcion, destino, voz)
 
     encolar(f"Personaje {nombre}", hacer)
 
@@ -257,16 +322,17 @@ def refrescar(serie_nombre, numero, visto, visto_guion):
     registro = "\n".join(estado["registro"][:15])
     guion, video, cuadros, fotos = gr.skip(), gr.skip(), gr.skip(), gr.skip()
     nuevo_visto = visto_guion
-    temporada = gr.skip()
+    temporada, musica = gr.skip(), gr.skip()
     if visto != estado["version"] and serie_nombre:
         texto, video, cuadros = ver_episodio(serie_nombre, numero)
         fotos = fotos_personajes(cargar(serie_nombre))
         temporada = ver_temporada(serie_nombre)
+        musica = ver_sonido(serie_nombre)[3]
         # el guion solo se reemplaza cuando hay uno nuevo, para no pisar lo que se está editando
         if visto_guion != estado["guion"]:
             guion = texto
             nuevo_visto = estado["guion"]
-    return panel(), registro, guion, video, cuadros, fotos, estado["version"], nuevo_visto, temporada
+    return panel(), registro, guion, video, cuadros, fotos, estado["version"], nuevo_visto, temporada, musica
 
 
 CSS = """<style>
@@ -307,8 +373,15 @@ with gr.Blocks(title="Estudio de series") as web:
                     p_desc = gr.Textbox(label="Descripción física y ropa (en inglés)", lines=4,
                                         placeholder="a 10 year old girl, short black hair, round glasses, yellow raincoat")
                     p_foto = gr.Image(type="pil", label="Tu propio dibujo (opcional)")
+                    p_voz = gr.Dropdown(list(VOCES), value=next(iter(VOCES)), label="Voz del personaje")
+                    with gr.Row():
+                        b_probar = gr.Button("🔊 Probar voz")
+                        b_voz = gr.Button("💾 Solo cambiar la voz")
+                    muestra = gr.Audio(label="Muestra", autoplay=True)
                     b_personaje = gr.Button("🎨 Crear personaje", variant="primary")
-                reparto = gr.Gallery(label="Reparto", columns=3)
+                with gr.Column():
+                    reparto = gr.Gallery(label="Reparto", columns=3)
+                    voces_reparto = gr.Markdown()
         with gr.Tab("3. Episodios"):
             with gr.Row():
                 numero = gr.Number(value=1, precision=0, label="Episodio")
@@ -336,6 +409,19 @@ with gr.Blocks(title="Estudio de series") as web:
                 b_temporada = gr.Button("🚀 Hacer la temporada", variant="primary")
                 b_unir = gr.Button("🧩 Unir los episodios ya hechos")
             temporada = gr.Video(label="Temporada completa")
+        with gr.Tab("5. Sonido"):
+            voces = gr.Checkbox(value=True, label="Voces fijas por personaje (si lo quitas, habla el modelo de video)")
+            vol_ambiente = gr.Slider(0, 1, value=0.2, step=0.05, label="Volumen del sonido ambiente")
+            vol_musica = gr.Slider(0, 1, value=0.15, step=0.05, label="Volumen de la música")
+            b_sonido = gr.Button("💾 Guardar sonido", variant="primary")
+            musica = gr.Audio(type="filepath", label="Música de fondo (sube la tuya o compón una)")
+            with gr.Row():
+                b_usar = gr.Button("📁 Usar el archivo subido")
+                b_quitar = gr.Button("✖ Quitar música")
+            m_desc = gr.Textbox(label="Describe la música (en inglés)",
+                                placeholder="playful adventure orchestral theme, light percussion, instrumental")
+            m_seg = gr.Slider(10, 120, value=30, step=5, label="Duración (segundos, se repite sola)")
+            b_componer = gr.Button("🎵 Componer música")
         with gr.Tab("Registro"):
             registro = gr.Textbox(label="Actividad", lines=12, interactive=False)
 
@@ -346,7 +432,16 @@ with gr.Blocks(title="Estudio de series") as web:
     b_temporada.click(pedir_temporada, [serie_actual, t_cuantos, t_idea, t_escenas], None)
     b_unir.click(pedir_union, serie_actual, None)
     serie_actual.change(elegir_serie, serie_actual, datos_serie)
-    b_personaje.click(crear_personaje, [serie_actual, p_nombre, p_desc, p_foto], None)
+    b_personaje.click(crear_personaje, [serie_actual, p_nombre, p_desc, p_foto, p_voz], None)
+    b_probar.click(probar_voz, p_voz, muestra)
+    b_voz.click(guardar_voz, [serie_actual, p_nombre, p_voz], None).then(lista_voces, serie_actual, voces_reparto)
+    serie_actual.change(lista_voces, serie_actual, voces_reparto)
+    reparto.change(lista_voces, serie_actual, voces_reparto)
+    serie_actual.change(ver_sonido, serie_actual, [voces, vol_ambiente, vol_musica, musica])
+    b_sonido.click(guardar_sonido, [serie_actual, voces, vol_ambiente, vol_musica], None)
+    b_usar.click(poner_musica, [serie_actual, musica], musica)
+    b_quitar.click(quitar_musica, serie_actual, musica)
+    b_componer.click(componer_musica, [serie_actual, m_desc, m_seg], None)
     numero.submit(ver_episodio, [serie_actual, numero], [guion, video, cuadros])
     b_nuevo.click(nuevo_episodio, serie_actual, [numero, guion, video, cuadros])
     b_guion.click(pedir_guion, [serie_actual, numero, idea, cuantas], None)
@@ -357,7 +452,7 @@ with gr.Blocks(title="Estudio de series") as web:
     b_detener.click(detener, None, None)
 
     entradas = [serie_actual, numero, visto, visto_guion]
-    salidas = [panel_html, registro, guion, video, cuadros, reparto, visto, visto_guion, temporada]
+    salidas = [panel_html, registro, guion, video, cuadros, reparto, visto, visto_guion, temporada, musica]
     web.load(lambda: gr.update(choices=Serie.lista(RAIZ)), None, serie_actual)
     gr.Timer(2).tick(refrescar, entradas, salidas, show_progress="hidden")
 

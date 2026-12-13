@@ -4,11 +4,13 @@ import gc
 import os
 import threading
 import traceback
+import wave
 
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 
 import psutil
 import torch
+from diffusers import AceStepPipeline
 from diffusers import BitsAndBytesConfig as DiffusersBnb
 from diffusers import Flux2KleinPipeline, LTX2ImageToVideoPipeline, LTX2VideoTransformer3DModel
 from diffusers.pipelines.ltx2.utils import DEFAULT_NEGATIVE_PROMPT, DISTILLED_SIGMA_VALUES
@@ -20,6 +22,7 @@ from transformers import AutoModelForCausalLM, AutoTokenizer, Gemma3ForCondition
 from transformers import BitsAndBytesConfig as TransformersBnb
 
 from serie import FPS
+from voz import hablar
 
 REPOS = {
     "guion": "Qwen/Qwen3-8B",
@@ -27,9 +30,11 @@ REPOS = {
     # LTX ya comprimido a 4 bits (unos 31 GB en vez de 95). Se fija la versión exacta.
     "video": "OzzyGT/LTX-2.3-Distilled-bnb-nf4",
     "video_completo": "diffusers/LTX-2.3-Distilled-Diffusers",
+    "musica": "ACE-Music/acestep-v15-xl-turbo-diffusers",
 }
-REVISIONES = {"video": "0b921790a5ad18a3c493e64b162dae5ce2834fa9"}
-NOMBRES = {"guion": "Qwen3 (guionista)", "imagen": "FLUX.2 klein (dibujante)", "video": "LTX 2.3 (animador)", "video_completo": "LTX 2.3 completo"}
+REVISIONES = {"musica": "200ba991ae448051e14b0183157e35c2d27c9fb0", "video": "0b921790a5ad18a3c493e64b162dae5ce2834fa9"}
+NOMBRES = {"guion": "Qwen3 (guionista)", "imagen": "FLUX.2 klein (dibujante)", "video": "LTX 2.3 (animador)", "video_completo": "LTX 2.3 completo",
+           "musica": "ACE-Step 1.5 (músico)"}
 PATRONES = ["*.json", "*.safetensors", "*.model", "*.txt", "*.jinja"]
 EXCLUIR = ["flux-2-klein-4b.safetensors"]  # copia en un solo archivo que no se usa
 
@@ -105,6 +110,13 @@ class Motor:
         pipe.enable_model_cpu_offload()
         return pipe
 
+    def _cargar_musica(self):
+        pipe = AceStepPipeline.from_pretrained(
+            REPOS["musica"], revision=REVISIONES["musica"], torch_dtype=torch.bfloat16
+        )
+        pipe.enable_model_cpu_offload()
+        return pipe
+
     def _cargar_video(self):
         try:
             pipe = LTX2ImageToVideoPipeline.from_pretrained(
@@ -135,6 +147,23 @@ class Motor:
         )
 
     # ------------------------------------------------------------ trabajo
+
+    def voz(self, texto, voz, destino):
+        hablar(texto, voz, destino)
+
+    def musica(self, descripcion, segundos, destino):
+        pipe = self._obtener("musica")
+        self.avisar("Componiendo la música", 50, descripcion[:80])
+        audio = pipe(
+            prompt=descripcion, lyrics="[instrumental]", audio_duration=float(segundos),
+            generator=torch.Generator("cpu").manual_seed(int.from_bytes(os.urandom(3), "big")),
+        ).audios[0]
+        muestras = (audio.T.float().cpu().clamp(-1, 1) * 32767).short().numpy()
+        with wave.open(destino, "wb") as salida:
+            salida.setnchannels(muestras.shape[1])
+            salida.setsampwidth(2)
+            salida.setframerate(pipe.sample_rate)
+            salida.writeframes(muestras.tobytes())
 
     def escribir(self, mensajes):
         tokenizador, modelo = self._obtener("guion")
