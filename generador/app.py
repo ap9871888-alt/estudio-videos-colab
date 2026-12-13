@@ -37,7 +37,10 @@ os.makedirs(CARPETA, exist_ok=True)
 
 WAN = "Wan 2.2 (calidad, sin audio)"
 LTX = "LTX 2.3 (rápido, con audio)"
-REPOS = {WAN: "Wan-AI/Wan2.2-TI2V-5B-Diffusers", LTX: "diffusers/LTX-2.3-Distilled-Diffusers"}
+REPOS = {WAN: "Wan-AI/Wan2.2-TI2V-5B-Diffusers", LTX: "OzzyGT/LTX-2.3-Distilled-bnb-nf4"}
+LTX_COMPLETO = "diffusers/LTX-2.3-Distilled-Diffusers"
+# LTX ya comprimido a 4 bits (unos 31 GB en vez de 95), con la versión exacta fijada
+REVISIONES = {LTX: "0b921790a5ad18a3c493e64b162dae5ce2834fa9"}
 PATRONES = ["*.json", "*.safetensors", "*.model", "*.txt", "*.jinja"]
 
 FPS = 24
@@ -95,7 +98,7 @@ def descargar(modelo):
     carpeta = os.path.join(HF_HUB_CACHE, "models--" + repo.replace("/", "--"))
     total = 0
     try:
-        info = HfApi().model_info(repo, files_metadata=True)
+        info = HfApi().model_info(repo, revision=REVISIONES.get(modelo), files_metadata=True)
         total = sum(f.size or 0 for f in info.siblings if any(fnmatch.fnmatch(f.rfilename, p) for p in PATRONES))
     except Exception:
         pass  # sin el tamaño total solo se muestran los GB bajados
@@ -112,7 +115,7 @@ def descargar(modelo):
     hilo = threading.Thread(target=vigilar, daemon=True)
     hilo.start()
     try:
-        snapshot_download(repo, allow_patterns=PATRONES)
+        snapshot_download(repo, revision=REVISIONES.get(modelo), allow_patterns=PATRONES)
     finally:
         fin.set()
         hilo.join()
@@ -131,7 +134,21 @@ def cargar_wan():
 
 
 def cargar_ltx():
-    repo = REPOS[LTX]
+    poner("Cargando LTX en memoria", 30, "Versión comprimida")
+    try:
+        pipe = LTX2Pipeline.from_pretrained(REPOS[LTX], revision=REVISIONES[LTX], torch_dtype=torch.bfloat16)
+    except Exception:
+        traceback.print_exc()
+        gc.collect()
+        torch.cuda.empty_cache()
+        pipe = comprimir_ltx()
+    pipe.vae.enable_tiling()
+    return pipe
+
+
+def comprimir_ltx():
+    """Plan B: baja el modelo completo (95 GB) y lo comprime aquí."""
+    repo = LTX_COMPLETO
     cuatro_bits = dict(load_in_4bit=True, bnb_4bit_quant_type="nf4", bnb_4bit_compute_dtype=torch.bfloat16)
     poner("Cargando LTX en memoria", 15, "Transformer (4 bits)")
     transformer = LTX2VideoTransformer3DModel.from_pretrained(
@@ -142,11 +159,9 @@ def cargar_ltx():
         repo, subfolder="text_encoder", dtype=torch.bfloat16, quantization_config=TransformersBnb(**cuatro_bits)
     )
     poner("Cargando LTX en memoria", 80, "Video, audio y conectores")
-    pipe = LTX2Pipeline.from_pretrained(
+    return LTX2Pipeline.from_pretrained(
         repo, transformer=transformer, text_encoder=text_encoder, torch_dtype=torch.bfloat16
     )
-    pipe.vae.enable_tiling()
-    return pipe
 
 
 def liberar():

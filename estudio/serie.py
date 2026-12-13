@@ -303,23 +303,86 @@ def producir_episodio(serie, motor, numero, avisar, cancelado=lambda: False):
         escena.update(clip=clip, ultimo=ultimo)
         serie.guardar()
     avisar("Uniendo las escenas", 99)
-    ep["video"] = unir([e["clip"] for e in ep["escenas"]], serie.ruta(f"ep{int(numero):02d}", "episodio.mp4"))
+    srt = serie.ruta(f"ep{int(numero):02d}", "episodio.srt")
+    hay_texto = escribir_subtitulos(ep, srt)
+    ep["video"] = unir(
+        [e["clip"] for e in ep["escenas"]], serie.ruta(f"ep{int(numero):02d}", "episodio.mp4"), serie.tamano,
+        srt if hay_texto and serie.datos.get("subtitulos") else None,
+    )
     serie.guardar()
     return ep["video"]
 
 
-def unir(clips, destino):
+def _marca(segundos):
+    ms = int(round(segundos * 1000))
+    return f"{ms // 3600000:02d}:{ms // 60000 % 60:02d}:{ms // 1000 % 60:02d},{ms % 1000:03d}"
+
+
+def escribir_subtitulos(episodio, destino):
+    """Crea el .srt con los diálogos. Devuelve False si nadie habla."""
+    bloques, t = [], 0.0
+    for e in episodio["escenas"]:
+        dura = (e["segundos"] * FPS + 1) / FPS
+        if e["dialogo"]:
+            bloques.append(f"{len(bloques) + 1}\n{_marca(t + 0.2)} --> {_marca(t + dura - 0.1)}\n{e['dialogo']}\n")
+        t += dura
+    with open(destino, "w", encoding="utf-8") as f:
+        f.write("\n".join(bloques))
+    return bool(bloques)
+
+
+def unir(clips, destino, tamano, subtitulos=None):
     lista = destino + ".txt"
     with open(lista, "w", encoding="utf-8") as f:
         for c in clips:
             ruta = os.path.abspath(c).replace("'", "'\\''")
             f.write(f"file '{ruta}'\n")
-    r = subprocess.run(
-        ["ffmpeg", "-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", lista,
-         "-c:v", "libx264", "-pix_fmt", "yuv420p", "-r", str(FPS), "-c:a", "aac", destino],
-        capture_output=True, text=True,
-    )
+    ancho, alto = tamano
+    ajuste = (f"scale={ancho}:{alto}:force_original_aspect_ratio=decrease,"
+              f"pad={ancho}:{alto}:(ow-iw)/2:(oh-ih)/2,setsar=1")
+
+    def correr(filtro):
+        # se ejecuta dentro de la carpeta para no tener que escapar rutas en el filtro
+        return subprocess.run(
+            ["ffmpeg", "-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", os.path.abspath(lista),
+             "-vf", filtro, "-c:v", "libx264", "-pix_fmt", "yuv420p", "-r", str(FPS), "-c:a", "aac",
+             os.path.abspath(destino)],
+            capture_output=True, text=True, cwd=os.path.dirname(os.path.abspath(destino)),
+        )
+
+    r = correr(f"{ajuste},subtitles={os.path.basename(subtitulos)}" if subtitulos else ajuste)
+    if r.returncode and subtitulos:
+        print("No se pudieron incrustar los subtítulos:", r.stderr[-200:])
+        r = correr(ajuste)  # el .srt queda junto al video
     os.remove(lista)
     if r.returncode:
         raise RuntimeError(f"ffmpeg falló: {r.stderr[-300:]}")
     return destino
+
+
+def unir_temporada(serie):
+    videos = [e["video"] for e in serie.datos["episodios"] if e.get("video") and os.path.exists(e["video"])]
+    if not videos:
+        raise ValueError("Todavía no hay episodios terminados.")
+    return unir(videos, serie.ruta("temporada.mp4"), serie.tamano)
+
+
+def producir_temporada(serie, motor, cuantos, idea, escenas, avisar, cancelado=lambda: False):
+    """Escribe y produce varios episodios seguidos. Primero termina el que haya quedado a medias."""
+    for k in range(cuantos):
+        if cancelado():
+            break
+        episodios = serie.datos["episodios"]
+        if episodios and not episodios[-1].get("video"):
+            numero = episodios[-1]["numero"]
+        else:
+            numero = serie.siguiente_numero()
+            avisar(f"Temporada: guion del episodio {numero}", 0)
+            escribir_episodio(serie, motor, numero, idea, escenas)
+
+        def con_contexto(fase, pct=0, detalle="", numero=numero, k=k):
+            avisar(f"Episodio {numero} ({k + 1} de {cuantos}): {fase}", pct, detalle)
+
+        if not producir_episodio(serie, motor, numero, con_contexto, cancelado):
+            break
+    return unir_temporada(serie) if any(e.get("video") for e in serie.datos["episodios"]) else None

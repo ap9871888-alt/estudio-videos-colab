@@ -12,9 +12,9 @@ INTRO = """# 🎞️ Estudio de series animadas
 3. Abre el enlace `gradio.live` con el usuario y contraseña que salen abajo.
 
 **En la web:** crea la serie → crea los personajes → *Escribir guion* → *Ver cuadros primero* → *Producir episodio*.
-Para seguir la historia pulsa *Continuar la historia*.
+Para seguir la historia pulsa *Continuar la historia*, o usa *Temporada automática* para que haga varios episodios solo.
 
-Todo se guarda en `Drive/estudio_series`. La primera vez se descargan unos 130 GB de modelos al disco de Colab (no a tu Drive)."""
+Todo se guarda en `Drive/estudio_series`. La primera vez se descargan unos 65 GB de modelos al disco de Colab (no a tu Drive)."""
 
 GPU = """#@title 1. Comprobar la GPU
 import torch
@@ -32,13 +32,20 @@ USAR_PASSWORD = True  #@param {type:"boolean"}
 import os
 os.environ["USAR_PASSWORD"] = "1" if USAR_PASSWORD else "0"
 os.environ["CARPETA_SERIES"] = "/content/series"
+os.environ["EN_DRIVE"] = "1" if GUARDAR_EN_DRIVE else "0"
 if GUARDAR_EN_DRIVE:
     from google.colab import drive
     drive.mount("/content/drive")
     os.environ["CARPETA_SERIES"] = "/content/drive/MyDrive/estudio_series\""""
 
 LANZAR = """#@title 5. Abrir el estudio (deja esta celda corriendo)
-!cd /content/estudio && python -u web.py"""
+!rm -f /content/apagar
+!cd /content/estudio && python -u web.py
+import os
+if os.path.exists("/content/apagar"):
+    from google.colab import drive, runtime
+    drive.flush_and_unmount()
+    runtime.unassign()"""
 
 
 def md(t):

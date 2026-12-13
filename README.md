@@ -5,7 +5,7 @@ Dos notebooks para Colab con GPU (probado el código de la lógica con modelos s
 | Notebook | Para qué |
 |---|---|
 | [notebooks/generador_videos.ipynb](notebooks/generador_videos.ipynb) | Videos sueltos desde texto o foto, con cola, porcentaje y monitor de GPU/RAM |
-| [notebooks/estudio_series.ipynb](notebooks/estudio_series.ipynb) | Series por episodios: personajes fijos, guion con memoria, voz y montaje |
+| [notebooks/estudio_series.ipynb](notebooks/estudio_series.ipynb) | Series por episodios: personajes fijos, guion con memoria, voz, subtítulos, temporada automática y apagado al terminar |
 
 ## Abrir directo en Colab
 
@@ -29,7 +29,7 @@ La coherencia no es perfecta: la cara puede variar un poco y la voz puede cambia
 | Modelo | Uso | Licencia |
 |---|---|---|
 | [Wan 2.2 TI2V 5B](https://github.com/Wan-Video/Wan2.2) | video | Apache 2.0 |
-| [LTX 2.3 destilado](https://huggingface.co/diffusers/LTX-2.3-Distilled-Diffusers) | video con audio | [LTX-2 Community](https://huggingface.co/Lightricks/LTX-2.3/blob/main/LICENSE) |
+| [LTX 2.3 destilado, 4 bits](https://huggingface.co/OzzyGT/LTX-2.3-Distilled-bnb-nf4) | video con audio | [LTX-2 Community](https://huggingface.co/Lightricks/LTX-2.3/blob/main/LICENSE) |
 | [FLUX.2 klein 4B](https://huggingface.co/black-forest-labs/FLUX.2-klein-4B) | personajes y cuadros | Apache 2.0 |
 | [Qwen3 8B](https://huggingface.co/Qwen/Qwen3-8B) | guion | Apache 2.0 |
 

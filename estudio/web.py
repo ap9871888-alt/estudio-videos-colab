@@ -13,11 +13,15 @@ import psutil
 
 from motor import Motor
 from serie import (FORMATOS, Serie, crear_cuadros, escribir_episodio, guion_editable, leer_json,
-                   producir_episodio, slug)
+                   producir_episodio, producir_temporada, slug, unir_temporada)
 
 RAIZ = os.environ.get("CARPETA_SERIES", "/content/series")
 os.makedirs(RAIZ, exist_ok=True)
 
+EN_DRIVE = os.environ.get("EN_DRIVE") == "1"
+MARCA_APAGAR = "/content/apagar"
+apagar = threading.Event()
+al_terminar = {"apagar": False}
 cola = queue.Queue()
 estado = {"fase": "Listo", "pct": 0, "detalle": "", "version": 0, "guion": 0, "registro": []}
 
@@ -50,6 +54,10 @@ def trabajador():
             avisar("Error", 0, str(e)[:300])
             estado["registro"].insert(0, f"❌ {nombre}: {str(e)[:200]}")
         estado["version"] += 1
+        with open(os.path.join(RAIZ, "registro.txt"), "a", encoding="utf-8") as f:
+            f.write(estado["registro"][0] + "\n")
+        if al_terminar["apagar"] and cola.empty():
+            apagar.set()
 
 
 def encolar(nombre, funcion):
@@ -84,9 +92,40 @@ def seguro(funcion):
 
 # ---------------------------------------------------------------- acciones
 
-def guardar_serie(nombre, premisa, estilo, formato):
+def marcar_apagado(activo):
+    if activo and not EN_DRIVE:
+        gr.Warning("Activa GUARDAR_EN_DRIVE antes: si se apaga sin Drive se pierde todo.")
+        activo = False
+    al_terminar["apagar"] = activo
+    return activo
+
+
+def pedir_temporada(serie_nombre, cuantos, idea, cuantas):
+    seguro(lambda: abrir(serie_nombre))
+
+    def hacer():
+        producir_temporada(abrir(serie_nombre), motor, int(cuantos), idea or "", int(cuantas),
+                           avisar, lambda: motor.cancelar)
+        estado["guion"] += 1
+
+    encolar(f"Temporada de {int(cuantos)} episodios", hacer)
+
+
+def pedir_union(serie_nombre):
+    seguro(lambda: abrir(serie_nombre))
+    encolar("Unir temporada", lambda: unir_temporada(abrir(serie_nombre)))
+
+
+def ver_temporada(serie_nombre):
+    if not serie_nombre:
+        return None
+    ruta = os.path.join(cargar(serie_nombre).carpeta, "temporada.mp4")
+    return ruta if os.path.exists(ruta) else None
+
+
+def guardar_serie(nombre, premisa, estilo, formato, subtitulos):
     s = seguro(lambda: cargar(nombre))
-    s.datos.update(premisa=premisa.strip(), estilo=estilo.strip(), formato=formato)
+    s.datos.update(premisa=premisa.strip(), estilo=estilo.strip(), formato=formato, subtitulos=bool(subtitulos))
     s.guardar()
     gr.Info("Serie guardada")
     return gr.update(choices=Serie.lista(RAIZ), value=s.datos["nombre"])
@@ -98,11 +137,12 @@ def fotos_personajes(s):
 
 def elegir_serie(nombre):
     if not nombre:
-        return "", "", "", "Horizontal 720p", [], 1, "", None, []
+        return "", "", "", "Horizontal 720p", True, [], 1, "", None, []
     s = cargar(nombre)
     episodios = s.datos["episodios"]
     numero = episodios[-1]["numero"] if episodios else 1
-    return (s.datos["nombre"], s.datos["premisa"], s.datos["estilo"], s.datos["formato"], fotos_personajes(s),
+    return (s.datos["nombre"], s.datos["premisa"], s.datos["estilo"], s.datos["formato"], s.datos.get("subtitulos", False),
+            fotos_personajes(s),
             numero, *ver_episodio(nombre, numero))
 
 
@@ -217,14 +257,16 @@ def refrescar(serie_nombre, numero, visto, visto_guion):
     registro = "\n".join(estado["registro"][:15])
     guion, video, cuadros, fotos = gr.skip(), gr.skip(), gr.skip(), gr.skip()
     nuevo_visto = visto_guion
+    temporada = gr.skip()
     if visto != estado["version"] and serie_nombre:
         texto, video, cuadros = ver_episodio(serie_nombre, numero)
         fotos = fotos_personajes(cargar(serie_nombre))
+        temporada = ver_temporada(serie_nombre)
         # el guion solo se reemplaza cuando hay uno nuevo, para no pisar lo que se está editando
         if visto_guion != estado["guion"]:
             guion = texto
             nuevo_visto = estado["guion"]
-    return panel(), registro, guion, video, cuadros, fotos, estado["version"], nuevo_visto
+    return panel(), registro, guion, video, cuadros, fotos, estado["version"], nuevo_visto, temporada
 
 
 CSS = """<style>
@@ -256,6 +298,7 @@ with gr.Blocks(title="Estudio de series") as web:
             estilo = gr.Textbox(label="Estilo visual (en inglés)", lines=2,
                                 placeholder="2D anime style, clean line art, soft cel shading, vivid colors")
             formato = gr.Radio(list(FORMATOS), value="Horizontal 720p", label="Formato")
+            subtitulos = gr.Checkbox(value=True, label="Poner subtítulos en el video")
             b_serie = gr.Button("💾 Crear o guardar serie", variant="primary")
         with gr.Tab("2. Personajes"):
             with gr.Row():
@@ -283,11 +326,25 @@ with gr.Blocks(title="Estudio de series") as web:
             with gr.Row():
                 n_escena = gr.Number(value=1, precision=0, label="Escena que no te gustó")
                 b_rehacer = gr.Button("🔁 Rehacer esa escena")
+        with gr.Tab("4. Temporada automática"):
+            gr.Markdown("Escribe y produce varios episodios seguidos, sin que tengas que hacer nada.")
+            t_cuantos = gr.Slider(1, 10, value=3, step=1, label="Episodios")
+            t_escenas = gr.Slider(2, 20, value=6, step=1, label="Escenas por episodio")
+            t_idea = gr.Textbox(label="Hacia dónde va la historia (opcional)", lines=3)
+            t_apagar = gr.Checkbox(value=False, label="Apagar Colab al terminar la cola (ahorra unidades; requiere Drive)")
+            with gr.Row():
+                b_temporada = gr.Button("🚀 Hacer la temporada", variant="primary")
+                b_unir = gr.Button("🧩 Unir los episodios ya hechos")
+            temporada = gr.Video(label="Temporada completa")
         with gr.Tab("Registro"):
             registro = gr.Textbox(label="Actividad", lines=12, interactive=False)
 
-    datos_serie = [nombre, premisa, estilo, formato, reparto, numero, guion, video, cuadros]
-    b_serie.click(guardar_serie, [nombre, premisa, estilo, formato], serie_actual)
+    datos_serie = [nombre, premisa, estilo, formato, subtitulos, reparto, numero, guion, video, cuadros]
+    b_serie.click(guardar_serie, [nombre, premisa, estilo, formato, subtitulos], serie_actual)
+    serie_actual.change(ver_temporada, serie_actual, temporada)
+    t_apagar.change(marcar_apagado, t_apagar, t_apagar)
+    b_temporada.click(pedir_temporada, [serie_actual, t_cuantos, t_idea, t_escenas], None)
+    b_unir.click(pedir_union, serie_actual, None)
     serie_actual.change(elegir_serie, serie_actual, datos_serie)
     b_personaje.click(crear_personaje, [serie_actual, p_nombre, p_desc, p_foto], None)
     numero.submit(ver_episodio, [serie_actual, numero], [guion, video, cuadros])
@@ -300,7 +357,7 @@ with gr.Blocks(title="Estudio de series") as web:
     b_detener.click(detener, None, None)
 
     entradas = [serie_actual, numero, visto, visto_guion]
-    salidas = [panel_html, registro, guion, video, cuadros, reparto, visto, visto_guion]
+    salidas = [panel_html, registro, guion, video, cuadros, reparto, visto, visto_guion, temporada]
     web.load(lambda: gr.update(choices=Serie.lista(RAIZ)), None, serie_actual)
     gr.Timer(2).tick(refrescar, entradas, salidas, show_progress="hidden")
 
@@ -314,4 +371,7 @@ if __name__ == "__main__":
         print(f"  Usuario: {acceso[0]}")
         print(f"  Contraseña: {acceso[1]}")
         print("=" * 50 + "\n", flush=True)
-    web.queue().launch(share=True, auth=acceso, allowed_paths=[RAIZ], show_error=True)
+    web.queue().launch(share=True, auth=acceso, allowed_paths=[RAIZ], show_error=True, prevent_thread_lock=True)
+    apagar.wait()  # solo ocurre si se marcó "Apagar Colab al terminar"
+    open(MARCA_APAGAR, "w").close()
+    web.close()

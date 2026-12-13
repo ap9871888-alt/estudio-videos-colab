@@ -3,6 +3,7 @@ import fnmatch
 import gc
 import os
 import threading
+import traceback
 
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 
@@ -23,9 +24,12 @@ from serie import FPS
 REPOS = {
     "guion": "Qwen/Qwen3-8B",
     "imagen": "black-forest-labs/FLUX.2-klein-4B",
-    "video": "diffusers/LTX-2.3-Distilled-Diffusers",
+    # LTX ya comprimido a 4 bits (unos 31 GB en vez de 95). Se fija la versión exacta.
+    "video": "OzzyGT/LTX-2.3-Distilled-bnb-nf4",
+    "video_completo": "diffusers/LTX-2.3-Distilled-Diffusers",
 }
-NOMBRES = {"guion": "Qwen3 (guionista)", "imagen": "FLUX.2 klein (dibujante)", "video": "LTX 2.3 (animador)"}
+REVISIONES = {"video": "0b921790a5ad18a3c493e64b162dae5ce2834fa9"}
+NOMBRES = {"guion": "Qwen3 (guionista)", "imagen": "FLUX.2 klein (dibujante)", "video": "LTX 2.3 (animador)", "video_completo": "LTX 2.3 completo"}
 PATRONES = ["*.json", "*.safetensors", "*.model", "*.txt", "*.jinja"]
 EXCLUIR = ["flux-2-klein-4b.safetensors"]  # copia en un solo archivo que no se usa
 
@@ -59,7 +63,7 @@ class Motor:
         carpeta = os.path.join(HF_HUB_CACHE, "models--" + repo.replace("/", "--"))
         total = 0
         try:
-            info = HfApi().model_info(repo, files_metadata=True)
+            info = HfApi().model_info(repo, revision=REVISIONES.get(clave), files_metadata=True)
             total = sum(
                 f.size or 0 for f in info.siblings
                 if f.rfilename not in EXCLUIR and any(fnmatch.fnmatch(f.rfilename, p) for p in PATRONES)
@@ -77,7 +81,7 @@ class Motor:
         hilo = threading.Thread(target=vigilar, daemon=True)
         hilo.start()
         try:
-            snapshot_download(repo, allow_patterns=PATRONES, ignore_patterns=EXCLUIR)
+            snapshot_download(repo, revision=REVISIONES.get(clave), allow_patterns=PATRONES, ignore_patterns=EXCLUIR)
         finally:
             fin.set()
             hilo.join()
@@ -102,7 +106,23 @@ class Motor:
         return pipe
 
     def _cargar_video(self):
-        repo = REPOS["video"]
+        try:
+            pipe = LTX2ImageToVideoPipeline.from_pretrained(
+                REPOS["video"], revision=REVISIONES["video"], torch_dtype=torch.bfloat16
+            )
+        except Exception:
+            traceback.print_exc()
+            self.avisar("La versión ligera falló; bajando la completa", 0, "Son unos 95 GB")
+            gc.collect()
+            torch.cuda.empty_cache()
+            pipe = self._comprimir_video()
+        pipe.vae.enable_tiling()
+        pipe.enable_model_cpu_offload()
+        return pipe
+
+    def _comprimir_video(self):
+        self._descargar("video_completo")
+        repo = REPOS["video_completo"]
         cuatro_bits = dict(load_in_4bit=True, bnb_4bit_quant_type="nf4", bnb_4bit_compute_dtype=torch.bfloat16)
         transformer = LTX2VideoTransformer3DModel.from_pretrained(
             repo, subfolder="transformer", torch_dtype=torch.bfloat16, quantization_config=DiffusersBnb(**cuatro_bits)
@@ -110,12 +130,9 @@ class Motor:
         texto = Gemma3ForConditionalGeneration.from_pretrained(
             repo, subfolder="text_encoder", dtype=torch.bfloat16, quantization_config=TransformersBnb(**cuatro_bits)
         )
-        pipe = LTX2ImageToVideoPipeline.from_pretrained(
+        return LTX2ImageToVideoPipeline.from_pretrained(
             repo, transformer=transformer, text_encoder=texto, torch_dtype=torch.bfloat16
         )
-        pipe.vae.enable_tiling()
-        pipe.enable_model_cpu_offload()
-        return pipe
 
     # ------------------------------------------------------------ trabajo
 

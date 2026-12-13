@@ -102,5 +102,18 @@ try:
         except ValueError:
             pass
     print("detener y validar: OK")
+
+    # temporada automática: termina el pendiente, escribe los demás y los une
+    serie.datos["subtitulos"] = True
+    motor.respuestas = [json.dumps(guion(False)), json.dumps(guion(False))]
+    antes = len(serie.datos["episodios"])
+    for e in serie.datos["episodios"]:
+        if not e.get("video"):
+            s.producir_episodio(serie, motor, e["numero"], lambda *a: None)
+    final = s.producir_temporada(serie, motor, 2, "", 1, lambda *a: None)
+    assert len(serie.datos["episodios"]) == antes + 2 and os.path.getsize(final) > 0
+    srt = open(serie.ruta("ep03", "episodio.srt"), encoding="utf-8").read()
+    assert "00:00:00,200 --> " in srt and "¡Mira!" in srt
+    print("temporada y subtítulos: OK")
 finally:
     shutil.rmtree(raiz)
