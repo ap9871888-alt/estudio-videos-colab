@@ -12,7 +12,7 @@ import gradio as gr
 import psutil
 
 from motor import Motor
-from serie import (FORMATOS, VOCES, Serie, crear_desde_idea, dibujar_personajes, crear_cuadros, escribir_episodio, guion_editable, leer_json,
+from serie import (FORMATOS, VOCES, Serie, crear_desde_idea, crear_cuadros, escribir_episodio, guion_editable, leer_json,
                    producir_episodio, producir_temporada, slug, unir_temporada)
 
 RAIZ = os.environ.get("CARPETA_SERIES", "/content/series")
@@ -107,7 +107,6 @@ def serie_en_cache(raiz, nombre):
 
 def hacer_capitulos(s, cuantos, idea, escenas):
     """Dibuja lo que falte, escribe, anima y deja el resultado listo para verse."""
-    dibujar_personajes(s, motor, avisar, lambda: motor.cancelar)
     completo = producir_temporada(s, motor, cuantos, idea, escenas, avisar, lambda: motor.cancelar)
     estado["guion"] += 1
     if motor.cancelar:

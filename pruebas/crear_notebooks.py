@@ -14,13 +14,19 @@ INTRO = """# 🎞️ Estudio de series animadas
 **En la web:** en la pestaña *Crear* escribe tu idea y pulsa **Generar video** o **Generar serie**. Hace todo solo.
 Para seguir la historia pulsa *Continuar la historia*. Las demás pestañas son para ajustar detalles.
 
-Todo se guarda en `Drive/estudio_series`. La primera vez se descargan unos 65 GB de modelos al disco de Colab (no a tu Drive)."""
+Todo se guarda en `Drive/estudio_series`. Cada vez que abres un entorno nuevo se descargan unos 55 GB de modelos al disco de Colab (no a tu Drive)."""
 
-GPU = """#@title 1. Comprobar la GPU
+GPU = """#@title 1. Comprobar el equipo
+import shutil
+import psutil
 import torch
-assert torch.cuda.is_available(), "No hay GPU. Elige A100 o L4."
+assert torch.cuda.is_available(), "No hay GPU. Ve a Entorno de ejecución → Cambiar tipo y elige A100 o L4."
 p = torch.cuda.get_device_properties(0)
-print(p.name, round(p.total_memory / 1e9), "GB")"""
+vram, ram, disco = p.total_memory / 1e9, psutil.virtual_memory().total / 1e9, shutil.disk_usage("/").free / 1e9
+print(f"{p.name}: {vram:.0f} GB de GPU, {ram:.0f} GB de RAM, {disco:.0f} GB de disco libre")
+assert vram > 20, "Esta GPU es muy pequeña (¿T4?). Elige A100 o L4 en Cambiar tipo de entorno."
+assert ram > 40, "Falta RAM. Activa 'RAM alta' en Entorno de ejecución → Cambiar tipo."
+assert disco > 70, "Poco disco. Usa Desconectar y borrar el entorno, y empieza de nuevo." """
 
 INSTALAR = """#@title 2. Instalar (2-3 minutos)
 %pip install -q -U "diffusers==0.43.0" "transformers>=5.5,<6" accelerate "bitsandbytes>=0.46" "gradio>=5.11" "piper-tts>=1.9" av ftfy sentencepiece
@@ -29,7 +35,9 @@ INSTALAR = """#@title 2. Instalar (2-3 minutos)
 OPCIONES = """#@title 3. Opciones
 GUARDAR_EN_DRIVE = True  #@param {type:"boolean"}
 USAR_PASSWORD = True  #@param {type:"boolean"}
+PERMITIR_COMPLETA = False  #@param {type:"boolean"}
 import os
+os.environ["PERMITIR_COMPLETA"] = "1" if PERMITIR_COMPLETA else "0"
 os.environ["USAR_PASSWORD"] = "1" if USAR_PASSWORD else "0"
 os.environ["CARPETA_SERIES"] = "/content/series"
 os.environ["EN_DRIVE"] = "1" if GUARDAR_EN_DRIVE else "0"
@@ -38,7 +46,10 @@ if GUARDAR_EN_DRIVE:
     drive.mount("/content/drive")
     os.environ["CARPETA_SERIES"] = "/content/drive/MyDrive/estudio_series\""""
 
-LANZAR = """#@title 5. Abrir el estudio (deja esta celda corriendo)
+DESCARGAR = """#@title 5. Bajar los modelos al disco (una vez por entorno)
+!cd /content/estudio && python modelos.py"""
+
+LANZAR = """#@title 6. Abrir el estudio (deja esta celda corriendo)
 !rm -f /content/apagar
 !cd /content/estudio && python -u web.py
 import os
@@ -58,11 +69,12 @@ def code(t, form=True):
 
 
 celdas = [md(INTRO), code(GPU), code(INSTALAR), code(OPCIONES), md("**4. Código del estudio** (no hace falta tocarlo)")]
-for nombre in ("serie.py", "voz.py", "motor.py", "web.py"):
+for nombre in ("modelos.py", "serie.py", "voz.py", "motor.py", "web.py"):
     with open(os.path.join(RAIZ, "estudio", nombre), encoding="utf-8") as f:
         fuente = f.read()
     ast.parse(fuente)
     celdas.append(code(f"%%writefile /content/estudio/{nombre}\n{fuente}", form=False))
+celdas.append(code(DESCARGAR))
 celdas.append(code(LANZAR))
 
 for c in celdas:

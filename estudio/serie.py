@@ -6,6 +6,7 @@ import os
 import re
 import subprocess
 import time
+import time
 import unicodedata
 import wave
 
@@ -547,21 +548,41 @@ def unir_temporada(serie):
 
 
 def producir_temporada(serie, motor, cuantos, idea, escenas, avisar, cancelado=lambda: False):
-    """Escribe y produce varios episodios seguidos. Primero termina el que haya quedado a medias."""
-    for k in range(cuantos):
+    """Produce varios episodios por etapas: todos los guiones, todos los dibujos y al final todo el video.
+
+    Así cada modelo se carga una sola vez, en lugar de turnarse en cada episodio.
+    Primero termina el episodio que haya quedado a medias.
+    """
+    reloj = [time.time()]
+
+    def etapa_lista(nombre):
+        print(f"[tiempo] etapa {nombre}: {time.time() - reloj[0]:.0f} s", flush=True)
+        reloj[0] = time.time()
+
+    def contexto(prefijo):
+        return lambda fase, pct=0, detalle="": avisar(f"{prefijo}: {fase}", pct, detalle)
+
+    episodios = serie.datos["episodios"]
+    numeros = [episodios[-1]["numero"]] if episodios and not episodios[-1].get("video") else []
+    while len(numeros) < cuantos and not cancelado():
+        numero = serie.siguiente_numero()
+        avisar(f"Etapa 1 de 3, guiones: episodio {numero}", 100 * len(numeros) / cuantos)
+        escribir_episodio(serie, motor, numero, idea, escenas)
+        numeros.append(numero)
+    etapa_lista("guiones")
+
+    dibujar_personajes(serie, motor, contexto("Etapa 2 de 3, dibujos"), cancelado)
+    for numero in numeros:
         if cancelado():
             break
-        episodios = serie.datos["episodios"]
-        if episodios and not episodios[-1].get("video"):
-            numero = episodios[-1]["numero"]
-        else:
-            numero = serie.siguiente_numero()
-            avisar(f"Temporada: guion del episodio {numero}", 0)
-            escribir_episodio(serie, motor, numero, idea, escenas)
+        crear_cuadros(serie, motor, numero, contexto(f"Etapa 2 de 3, dibujos del episodio {numero}"))
+    etapa_lista("dibujos")
 
-        def con_contexto(fase, pct=0, detalle="", numero=numero, k=k):
-            avisar(f"Episodio {numero} ({k + 1} de {cuantos}): {fase}", pct, detalle)
-
-        if not producir_episodio(serie, motor, numero, con_contexto, cancelado):
+    for k, numero in enumerate(numeros):
+        if cancelado():
             break
+        prefijo = f"Etapa 3 de 3, video {k + 1} de {len(numeros)}"
+        if not producir_episodio(serie, motor, numero, contexto(prefijo), cancelado):
+            break
+        etapa_lista(f"video {numero}")
     return unir_temporada(serie) if any(e.get("video") for e in serie.datos["episodios"]) else None

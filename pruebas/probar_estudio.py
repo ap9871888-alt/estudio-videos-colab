@@ -162,5 +162,22 @@ try:
     s.producir_temporada(nueva, motor, 1, "Juan el pobre", 2, lambda *a: None)
     assert os.path.getsize(nueva.episodio(1)["video"]) > 0
     print("de una frase a video: OK")
+
+    # por etapas: primero todos los guiones, luego todos los dibujos, al final todos los videos
+    pasos = []
+    for nombre in ("escribir", "imagen", "animar"):
+        def anotar(*a, _f=getattr(motor, nombre), _n=nombre):
+            pasos.append(_n)
+            return _f(*a)
+        setattr(motor, nombre, anotar)
+    motor.respuestas = [json.dumps(proyecto)]
+    otra = s.crear_desde_idea(raiz, motor, "etapas", "Vertical rápido")
+    pasos.clear()
+    motor.respuestas = [json.dumps(guion(False, False)) for _ in range(3)]
+    s.producir_temporada(otra, motor, 3, "etapas", 2, lambda *a: None)
+    cambios = [p for i, p in enumerate(pasos) if i == 0 or p != pasos[i - 1]]
+    assert cambios == ["escribir", "imagen", "animar"], cambios
+    assert all(e["video"] for e in otra.datos["episodios"]) and len(otra.datos["episodios"]) == 3
+    print("producción por etapas: OK")
 finally:
     shutil.rmtree(raiz)

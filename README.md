@@ -35,7 +35,7 @@ La coherencia visual no es perfecta: la cara puede variar un poco. Con las voces
 | [Wan 2.2 TI2V 5B](https://github.com/Wan-Video/Wan2.2) | video | Apache 2.0 |
 | [LTX 2.3 destilado, 4 bits](https://huggingface.co/OzzyGT/LTX-2.3-Distilled-bnb-nf4) | video con audio | [LTX-2 Community](https://huggingface.co/Lightricks/LTX-2.3/blob/main/LICENSE) |
 | [FLUX.2 klein 4B](https://huggingface.co/black-forest-labs/FLUX.2-klein-4B) | personajes y cuadros | Apache 2.0 |
-| [Qwen3 8B](https://huggingface.co/Qwen/Qwen3-8B) | guion | Apache 2.0 |
+| [Qwen3 4B](https://huggingface.co/Qwen/Qwen3-4B) | guion | Apache 2.0 |
 | [ACE-Step 1.5](https://huggingface.co/ACE-Music/acestep-v15-xl-turbo-diffusers) | música | MIT |
 | [Piper](https://github.com/OHF-Voice/piper1-gpl) y [sus voces](https://huggingface.co/rhasspy/piper-voices) | voces | programa GPL-3.0; cada voz trae su propia licencia |
 

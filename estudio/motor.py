@@ -3,7 +3,7 @@ import fnmatch
 import gc
 import os
 import threading
-import traceback
+import time
 import wave
 
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
@@ -15,29 +15,15 @@ from diffusers import BitsAndBytesConfig as DiffusersBnb
 from diffusers import Flux2KleinPipeline, LTX2ImageToVideoPipeline, LTX2VideoTransformer3DModel
 from diffusers.pipelines.ltx2.utils import DEFAULT_NEGATIVE_PROMPT, DISTILLED_SIGMA_VALUES
 from diffusers.utils import encode_video
-from huggingface_hub import HfApi, snapshot_download
+from huggingface_hub import HfApi
 from huggingface_hub.constants import HF_HUB_CACHE
 from PIL import Image, ImageOps
 from transformers import AutoModelForCausalLM, AutoTokenizer, Gemma3ForConditionalGeneration
 from transformers import BitsAndBytesConfig as TransformersBnb
 
+from modelos import EXCLUIR, NOMBRES, PATRONES, REPOS, REVISIONES, bajar
 from serie import FPS
 from voz import hablar
-
-REPOS = {
-    "guion": "Qwen/Qwen3-8B",
-    "imagen": "black-forest-labs/FLUX.2-klein-4B",
-    # LTX ya comprimido a 4 bits (unos 31 GB en vez de 95). Se fija la versión exacta.
-    "video": "OzzyGT/LTX-2.3-Distilled-bnb-nf4",
-    "video_completo": "diffusers/LTX-2.3-Distilled-Diffusers",
-    "musica": "ACE-Music/acestep-v15-xl-turbo-diffusers",
-}
-REVISIONES = {"musica": "200ba991ae448051e14b0183157e35c2d27c9fb0", "video": "0b921790a5ad18a3c493e64b162dae5ce2834fa9"}
-NOMBRES = {"guion": "Qwen3 (guionista)", "imagen": "FLUX.2 klein (dibujante)", "video": "LTX 2.3 (animador)", "video_completo": "LTX 2.3 completo",
-           "musica": "ACE-Step 1.5 (músico)"}
-PATRONES = ["*.json", "*.safetensors", "*.model", "*.txt", "*.jinja"]
-EXCLUIR = ["flux-2-klein-4b.safetensors"]  # copia en un solo archivo que no se usa
-
 
 def _bytes_en_disco(carpeta):
     total = 0
@@ -86,7 +72,7 @@ class Motor:
         hilo = threading.Thread(target=vigilar, daemon=True)
         hilo.start()
         try:
-            snapshot_download(repo, revision=REVISIONES.get(clave), allow_patterns=PATRONES, ignore_patterns=EXCLUIR)
+            bajar(clave)
         finally:
             fin.set()
             hilo.join()
@@ -95,9 +81,13 @@ class Motor:
         if clave not in self.cargados:
             if self.cargados and psutil.virtual_memory().available < 35e9:
                 self.liberar()
+            inicio = time.time()
             self._descargar(clave)
+            descargado = time.time()
             self.avisar(f"Cargando {NOMBRES[clave]}", 0, "Puede tardar unos minutos")
             self.cargados[clave] = getattr(self, "_cargar_" + clave)()
+            print(f"[tiempo] {NOMBRES[clave]}: descarga {descargado - inicio:.0f} s, "
+                  f"carga {time.time() - descargado:.0f} s", flush=True)
         return self.cargados[clave]
 
     def _cargar_guion(self):
@@ -122,8 +112,10 @@ class Motor:
             pipe = LTX2ImageToVideoPipeline.from_pretrained(
                 REPOS["video"], revision=REVISIONES["video"], torch_dtype=torch.bfloat16
             )
-        except Exception:
-            traceback.print_exc()
+        except Exception as error:
+            # La completa pesa 95 GB: solo se baja si lo activas en las opciones del cuaderno.
+            if os.environ.get("PERMITIR_COMPLETA") != "1":
+                raise RuntimeError(f"No cargó la versión ligera de LTX: {error}") from error
             self.avisar("La versión ligera falló; bajando la completa", 0, "Son unos 95 GB")
             gc.collect()
             torch.cuda.empty_cache()
