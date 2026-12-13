@@ -267,6 +267,74 @@ def escribir_episodio(serie, motor, numero, idea, cuantas):
     raise ValueError(f"No salió un guion válido: {error}")
 
 
+# -------------------------------------------------------------------- todo desde una idea
+
+def mensajes_proyecto(idea):
+    sistema = (
+        "Eres creador de series animadas. A partir de la idea del usuario diseñas el proyecto. "
+        "Respondes SOLO con un objeto JSON válido, sin texto extra.\n"
+        'Formato: {"nombre": str, "premisa": str, "estilo": str, '
+        '"personajes": [{"nombre": str, "descripcion": str, "voz": str}]}\n'
+        "Reglas: 'nombre' y 'premisa' en español. 'estilo' en INGLÉS y detallado (usa el que pida el usuario; "
+        "si no pide ninguno, elige uno atractivo). De 1 a 3 personajes. 'descripcion' en INGLÉS, solo aspecto "
+        "físico y ropa, muy concreta (edad, pelo, cara, colores). "
+        f"'voz' es exactamente una de estas: {', '.join(VOCES)}."
+    )
+    return [{"role": "system", "content": sistema}, {"role": "user", "content": idea}]
+
+
+def inventar_proyecto(motor, idea):
+    error = None
+    for _ in range(3):
+        try:
+            p = leer_json(motor.escribir(mensajes_proyecto(idea)))
+            personajes = [
+                x for x in p["personajes"]
+                if slug(str(x.get("nombre", ""))) and str(x.get("descripcion", "")).strip()
+            ][:3]
+            if slug(str(p["nombre"])) and personajes:
+                return {**p, "personajes": personajes}
+            error = "faltan el nombre o los personajes"
+        except (ValueError, TypeError, KeyError, AttributeError) as e:
+            error = e
+    raise ValueError(f"No pude diseñar la serie: {error}. Prueba a describir la idea con más detalle.")
+
+
+def crear_desde_idea(raiz, motor, idea, formato, abrir=Serie):
+    """Inventa la serie completa (nombre, estilo y personajes) a partir de una frase."""
+    proyecto = inventar_proyecto(motor, idea)
+    nombre, n = str(proyecto["nombre"]).strip()[:60], 1
+    while os.path.exists(os.path.join(raiz, slug(nombre), "serie.json")):
+        n += 1
+        nombre = f"{str(proyecto['nombre']).strip()[:50]} {n}"
+    serie = abrir(raiz, nombre)
+    serie.datos.update(
+        premisa=str(proyecto.get("premisa") or idea), estilo=str(proyecto.get("estilo") or "2D anime style"),
+        formato=formato, subtitulos=True, voces=True,
+    )
+    for p in proyecto["personajes"]:
+        serie.datos["personajes"].append({
+            "nombre": str(p["nombre"]).strip(), "descripcion": str(p["descripcion"]).strip(), "imagen": None,
+            **({"voz": p["voz"]} if p.get("voz") in VOCES else {}),
+        })
+    serie.guardar()
+    return serie
+
+
+def dibujar_personajes(serie, motor, avisar, cancelado=lambda: False):
+    """Dibuja los personajes que todavía no tienen imagen."""
+    for i, p in enumerate(serie.datos["personajes"]):
+        if cancelado() or (p.get("imagen") and os.path.exists(p["imagen"])):
+            continue
+        avisar(f"Dibujando a {p['nombre']}", 100 * i / len(serie.datos["personajes"]))
+        destino = serie.ruta("personajes", f"{slug(p['nombre'])}.png")
+        prompt = (f"{serie.datos['estilo']}. Character reference of {p['nombre']}: {p['descripcion']}. "
+                  "Full body, front view, neutral pose, plain light background.")
+        motor.imagen(prompt, [], (1024, 1024), serie.datos["semilla"] + i, destino)
+        p["imagen"] = destino
+        serie.guardar()
+
+
 # -------------------------------------------------------------------- prompts
 
 def reparto_de(serie, escena):

@@ -12,7 +12,7 @@ import gradio as gr
 import psutil
 
 from motor import Motor
-from serie import (FORMATOS, VOCES, Serie, crear_cuadros, escribir_episodio, guion_editable, leer_json,
+from serie import (FORMATOS, VOCES, Serie, crear_desde_idea, dibujar_personajes, crear_cuadros, escribir_episodio, guion_editable, leer_json,
                    producir_episodio, producir_temporada, slug, unir_temporada)
 
 RAIZ = os.environ.get("CARPETA_SERIES", "/content/series")
@@ -23,7 +23,7 @@ MARCA_APAGAR = "/content/apagar"
 apagar = threading.Event()
 al_terminar = {"apagar": False}
 cola = queue.Queue()
-estado = {"fase": "Listo", "pct": 0, "detalle": "", "version": 0, "guion": 0, "registro": []}
+estado = {"serie": None, "resultado": None, "fase": "Listo", "pct": 0, "detalle": "", "version": 0, "guion": 0, "registro": []}
 
 
 def avisar(fase, pct=0, detalle=""):
@@ -91,6 +91,58 @@ def seguro(funcion):
 
 
 # ---------------------------------------------------------------- acciones
+
+LARGOS = {"Corto (~15 s)": 3, "Medio (~30 s)": 6, "Largo (~60 s)": 12}
+FORMAS = ["Vertical (TikTok)", "Horizontal (YouTube)"]
+
+
+def nombre_formato(forma, rapido):
+    base = "Vertical" if forma.startswith("Vertical") else "Horizontal"
+    return f"{base} rápido" if rapido else f"{base} 720p"
+
+
+def serie_en_cache(raiz, nombre):
+    return cargar(nombre)
+
+
+def hacer_capitulos(s, cuantos, idea, escenas):
+    """Dibuja lo que falte, escribe, anima y deja el resultado listo para verse."""
+    dibujar_personajes(s, motor, avisar, lambda: motor.cancelar)
+    completo = producir_temporada(s, motor, cuantos, idea, escenas, avisar, lambda: motor.cancelar)
+    estado["guion"] += 1
+    if motor.cancelar:
+        return
+    estado["resultado"] = completo if cuantos > 1 else s.datos["episodios"][-1].get("video")
+
+
+def generar(idea, forma, rapido, largo, cuantos):
+    idea = (idea or "").strip()
+    if not idea:
+        raise gr.Error("Escribe qué video quieres.")
+
+    def hacer():
+        estado["resultado"] = None
+        avisar("Inventando la historia y los personajes", 2)
+        s = crear_desde_idea(RAIZ, motor, idea, nombre_formato(forma, rapido), abrir=serie_en_cache)
+        estado["serie"] = s.datos["nombre"]
+        hacer_capitulos(s, int(cuantos), idea, LARGOS[largo])
+
+    encolar("Tu serie" if int(cuantos) > 1 else "Tu video", hacer)
+
+
+def generar_video(idea, forma, rapido, largo):
+    generar(idea, forma, rapido, largo, 1)
+
+
+def continuar(serie_nombre, idea, largo):
+    seguro(lambda: abrir(serie_nombre))
+
+    def hacer():
+        estado["resultado"] = None
+        hacer_capitulos(abrir(serie_nombre), 1, (idea or "").strip(), LARGOS[largo])
+
+    encolar("Siguiente capítulo", hacer)
+
 
 def marcar_apagado(activo):
     if activo and not EN_DRIVE:
@@ -255,6 +307,8 @@ def pedir_guion(serie_nombre, numero, idea, cuantas):
 
 
 def guardar_guion(serie_nombre, numero, texto):
+    if not (texto or "").strip():
+        raise gr.Error("Todavía no hay guion. Pulsa «Escribir guion» o usa la pestaña «Crear».")
     seguro(lambda: abrir(serie_nombre).poner_guion(int(numero), leer_json(texto or "")))
     gr.Info("Guion guardado")
 
@@ -265,10 +319,19 @@ def pedir_cuadros(serie_nombre, numero, texto):
             lambda: crear_cuadros(abrir(serie_nombre), motor, int(numero), avisar))
 
 
-def pedir_episodio(serie_nombre, numero, texto):
-    guardar_guion(serie_nombre, numero, texto)
-    encolar(f"Episodio {int(numero)} completo",
-            lambda: producir_episodio(abrir(serie_nombre), motor, int(numero), avisar, lambda: motor.cancelar))
+def pedir_episodio(serie_nombre, numero, texto, idea="", cuantas=6):
+    seguro(lambda: abrir(serie_nombre))
+    if (texto or "").strip():
+        guardar_guion(serie_nombre, numero, texto)
+
+    def hacer():
+        s = abrir(serie_nombre)
+        if not s.episodio(numero):
+            escribir_episodio(s, motor, int(numero), idea or "", int(cuantas))
+            estado["guion"] += 1
+        producir_episodio(s, motor, int(numero), avisar, lambda: motor.cancelar)
+
+    encolar(f"Episodio {int(numero)} completo", hacer)
 
 
 def rehacer(serie_nombre, numero, escena):
@@ -318,11 +381,17 @@ def panel():
     )
 
 
-def refrescar(serie_nombre, numero, visto, visto_guion):
+def refrescar(serie_nombre, numero, visto, visto_guion, visto_serie):
     registro = "\n".join(estado["registro"][:15])
     guion, video, cuadros, fotos = gr.skip(), gr.skip(), gr.skip(), gr.skip()
     nuevo_visto = visto_guion
     temporada, musica = gr.skip(), gr.skip()
+    resultado, lista, nueva = gr.skip(), gr.skip(), visto_serie
+    if visto != estado["version"]:
+        resultado = estado["resultado"]
+        if estado["serie"] and estado["serie"] != visto_serie:
+            nueva = estado["serie"]
+            lista = gr.update(choices=Serie.lista(RAIZ), value=nueva)
     if visto != estado["version"] and serie_nombre:
         texto, video, cuadros = ver_episodio(serie_nombre, numero)
         fotos = fotos_personajes(cargar(serie_nombre))
@@ -332,7 +401,7 @@ def refrescar(serie_nombre, numero, visto, visto_guion):
         if visto_guion != estado["guion"]:
             guion = texto
             nuevo_visto = estado["guion"]
-    return panel(), registro, guion, video, cuadros, fotos, estado["version"], nuevo_visto, temporada, musica
+    return panel(), registro, guion, video, cuadros, fotos, estado["version"], nuevo_visto, temporada, musica, resultado, lista, nueva
 
 
 CSS = """<style>
@@ -352,12 +421,29 @@ with gr.Blocks(title="Estudio de series") as web:
     gr.HTML(CSS + "<div class='cabecera'><h1>🎞️ Estudio de series animadas</h1>"
             "Personajes fijos · episodios que continúan la historia · voz y sonido</div>")
     panel_html = gr.HTML()
-    visto, visto_guion = gr.State(-1), gr.State(0)
+    visto, visto_guion, visto_serie = gr.State(-1), gr.State(0), gr.State(None)
     with gr.Row():
         serie_actual = gr.Dropdown(Serie.lista(RAIZ), value=None, label="Serie abierta", scale=3)
         b_detener = gr.Button("⏹ Detener todo", scale=1)
 
     with gr.Tabs():
+        with gr.Tab("✨ Crear"):
+            prompt = gr.Textbox(
+                label="¿Qué video quieres?", lines=4,
+                placeholder="Una serie de Juan, un joven pobre que encuentra una lámpara mágica en el mercado. "
+                            "Estilo anime, divertido y emotivo.",
+            )
+            with gr.Row():
+                forma = gr.Radio(FORMAS, value=FORMAS[0], label="Forma")
+                largo = gr.Radio(list(LARGOS), value="Corto (~15 s)", label="Largo de cada capítulo")
+            with gr.Row():
+                rapido = gr.Checkbox(value=True, label="Rápido (menos calidad, gasta menos)")
+                caps = gr.Slider(2, 10, value=3, step=1, label="Capítulos (solo para serie)")
+            with gr.Row():
+                b_video = gr.Button("🎬 Generar video", variant="primary")
+                b_hacer_serie = gr.Button("📺 Generar serie", variant="primary")
+            final = gr.Video(label="Tu video", autoplay=True)
+            b_continuar = gr.Button("▶ Continuar la historia (escribe arriba qué quieres que pase, o déjalo vacío)")
         with gr.Tab("1. Serie"):
             nombre = gr.Textbox(label="Nombre de la serie")
             premisa = gr.Textbox(label="Premisa (de qué trata, dónde pasa)", lines=3)
@@ -447,12 +533,16 @@ with gr.Blocks(title="Estudio de series") as web:
     b_guion.click(pedir_guion, [serie_actual, numero, idea, cuantas], None)
     b_guardar.click(guardar_guion, [serie_actual, numero, guion], None)
     b_cuadros.click(pedir_cuadros, [serie_actual, numero, guion], None)
-    b_producir.click(pedir_episodio, [serie_actual, numero, guion], None)
+    b_producir.click(pedir_episodio, [serie_actual, numero, guion, idea, cuantas], None)
     b_rehacer.click(rehacer, [serie_actual, numero, n_escena], None)
     b_detener.click(detener, None, None)
 
-    entradas = [serie_actual, numero, visto, visto_guion]
-    salidas = [panel_html, registro, guion, video, cuadros, reparto, visto, visto_guion, temporada, musica]
+    b_video.click(generar_video, [prompt, forma, rapido, largo], None)
+    b_hacer_serie.click(generar, [prompt, forma, rapido, largo, caps], None)
+    b_continuar.click(continuar, [serie_actual, prompt, largo], None)
+
+    entradas = [serie_actual, numero, visto, visto_guion, visto_serie]
+    salidas = [panel_html, registro, guion, video, cuadros, reparto, visto, visto_guion, temporada, musica, final, serie_actual, visto_serie]
     web.load(lambda: gr.update(choices=Serie.lista(RAIZ)), None, serie_actual)
     gr.Timer(2).tick(refrescar, entradas, salidas, show_progress="hidden")
 

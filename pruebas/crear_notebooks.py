@@ -11,8 +11,8 @@ INTRO = """# 🎞️ Estudio de series animadas
 2. **Entorno de ejecución → Ejecutar todas** y acepta el permiso de Google Drive.
 3. Abre el enlace `gradio.live` con el usuario y contraseña que salen abajo.
 
-**En la web:** crea la serie → crea los personajes → *Escribir guion* → *Ver cuadros primero* → *Producir episodio*.
-Para seguir la historia pulsa *Continuar la historia*, o usa *Temporada automática* para que haga varios episodios solo.
+**En la web:** en la pestaña *Crear* escribe tu idea y pulsa **Generar video** o **Generar serie**. Hace todo solo.
+Para seguir la historia pulsa *Continuar la historia*. Las demás pestañas son para ajustar detalles.
 
 Todo se guarda en `Drive/estudio_series`. La primera vez se descargan unos 65 GB de modelos al disco de Colab (no a tu Drive)."""
 

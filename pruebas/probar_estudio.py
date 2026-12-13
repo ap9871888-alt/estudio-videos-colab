@@ -148,5 +148,19 @@ try:
     s.producir_episodio(serie, motor, 10, lambda *a: None)
     assert motor.videos == [] and motor.voces[0][1] == "Monstruo"
     print("voces y música: OK")
+
+    # de una sola frase a video terminado
+    proyecto = {"nombre": "Juan el Pobre", "premisa": "Juan busca fortuna", "estilo": "2D anime", "personajes": [
+        {"nombre": "Luna", "descripcion": "a boy, red shirt", "voz": "Niño"}]}
+    motor.respuestas = ["nada", json.dumps(proyecto), json.dumps(proyecto)]
+    nueva = s.crear_desde_idea(raiz, motor, "Juan el pobre", "Vertical rápido")
+    s.dibujar_personajes(nueva, motor, lambda *a: None)
+    assert nueva.personaje("Luna")["imagen"] and nueva.voz_de("Luna") == "Niño"
+    motor.respuestas = [json.dumps(proyecto), json.dumps(guion(False, False))]
+    assert s.crear_desde_idea(raiz, motor, "otra", "Vertical rápido").datos["nombre"] == "Juan el Pobre 2"
+    motor.respuestas = [json.dumps(guion(False, False))]
+    s.producir_temporada(nueva, motor, 1, "Juan el pobre", 2, lambda *a: None)
+    assert os.path.getsize(nueva.episodio(1)["video"]) > 0
+    print("de una frase a video: OK")
 finally:
     shutil.rmtree(raiz)

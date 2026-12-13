@@ -12,6 +12,10 @@ Dos notebooks para Colab con GPU (probado el código de la lógica con modelos s
 - Generador de videos: [![Abrir en Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/ap9871888-alt/estudio-videos-colab/blob/main/notebooks/generador_videos.ipynb)
 - Estudio de series: [![Abrir en Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/ap9871888-alt/estudio-videos-colab/blob/main/notebooks/estudio_series.ipynb)
 
+## Uso rápido del estudio
+
+En la pestaña **Crear** escribe tu idea y pulsa **Generar video** o **Generar serie**. El estudio inventa la historia y los personajes, los dibuja, escribe el guion, anima y monta.
+
 ## Uso
 
 Sube el notebook a [Colab](https://colab.research.google.com), elige **A100** o **L4** con **RAM alta** y pulsa **Ejecutar todas**.
