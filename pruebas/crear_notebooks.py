@@ -1,0 +1,70 @@
+"""Arma notebooks/estudio_series.ipynb a partir del código de estudio/ (autocontenido)."""
+import ast
+import json
+import os
+
+RAIZ = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+
+INTRO = """# 🎞️ Estudio de series animadas
+
+1. **Entorno de ejecución → Cambiar tipo** → **GPU A100** (o L4) y **RAM alta**.
+2. **Entorno de ejecución → Ejecutar todas** y acepta el permiso de Google Drive.
+3. Abre el enlace `gradio.live` con el usuario y contraseña que salen abajo.
+
+**En la web:** crea la serie → crea los personajes → *Escribir guion* → *Ver cuadros primero* → *Producir episodio*.
+Para seguir la historia pulsa *Continuar la historia*.
+
+Todo se guarda en `Drive/estudio_series`. La primera vez se descargan unos 130 GB de modelos al disco de Colab (no a tu Drive)."""
+
+GPU = """#@title 1. Comprobar la GPU
+import torch
+assert torch.cuda.is_available(), "No hay GPU. Elige A100 o L4."
+p = torch.cuda.get_device_properties(0)
+print(p.name, round(p.total_memory / 1e9), "GB")"""
+
+INSTALAR = """#@title 2. Instalar (2-3 minutos)
+%pip install -q -U "diffusers==0.43.0" "transformers>=5.5,<6" accelerate "bitsandbytes>=0.46" "gradio>=5.11" av ftfy sentencepiece
+!mkdir -p /content/estudio"""
+
+OPCIONES = """#@title 3. Opciones
+GUARDAR_EN_DRIVE = True  #@param {type:"boolean"}
+USAR_PASSWORD = True  #@param {type:"boolean"}
+import os
+os.environ["USAR_PASSWORD"] = "1" if USAR_PASSWORD else "0"
+os.environ["CARPETA_SERIES"] = "/content/series"
+if GUARDAR_EN_DRIVE:
+    from google.colab import drive
+    drive.mount("/content/drive")
+    os.environ["CARPETA_SERIES"] = "/content/drive/MyDrive/estudio_series\""""
+
+LANZAR = """#@title 5. Abrir el estudio (deja esta celda corriendo)
+!cd /content/estudio && python -u web.py"""
+
+
+def md(t):
+    return {"cell_type": "markdown", "metadata": {}, "source": t.splitlines(True)}
+
+
+def code(t, form=True):
+    return {"cell_type": "code", "metadata": {"cellView": "form"} if form else {},
+            "execution_count": None, "outputs": [], "source": t.splitlines(True)}
+
+
+celdas = [md(INTRO), code(GPU), code(INSTALAR), code(OPCIONES), md("**4. Código del estudio** (no hace falta tocarlo)")]
+for nombre in ("serie.py", "motor.py", "web.py"):
+    with open(os.path.join(RAIZ, "estudio", nombre), encoding="utf-8") as f:
+        fuente = f.read()
+    ast.parse(fuente)
+    celdas.append(code(f"%%writefile /content/estudio/{nombre}\n{fuente}", form=False))
+celdas.append(code(LANZAR))
+
+for c in celdas:
+    if c["cell_type"] == "code":
+        ast.parse("\n".join(x for x in "".join(c["source"]).splitlines() if not x.startswith(("%", "!"))))
+
+nb = {"nbformat": 4, "nbformat_minor": 0, "cells": celdas,
+      "metadata": {"accelerator": "GPU", "colab": {"provenance": [], "gpuType": "A100", "machine_shape": "hm"},
+                   "kernelspec": {"name": "python3", "display_name": "Python 3"}}}
+with open(os.path.join(RAIZ, "notebooks", "estudio_series.ipynb"), "w", encoding="utf-8") as f:
+    json.dump(nb, f, ensure_ascii=False, indent=1)
+print("notebook OK:", len(celdas), "celdas")

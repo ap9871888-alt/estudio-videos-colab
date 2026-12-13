@@ -1,0 +1,317 @@
+"""Panel web del estudio de series."""
+import html
+import os
+import queue
+import secrets
+import shutil
+import subprocess
+import threading
+import traceback
+
+import gradio as gr
+import psutil
+
+from motor import Motor
+from serie import (FORMATOS, Serie, crear_cuadros, escribir_episodio, guion_editable, leer_json,
+                   producir_episodio, slug)
+
+RAIZ = os.environ.get("CARPETA_SERIES", "/content/series")
+os.makedirs(RAIZ, exist_ok=True)
+
+cola = queue.Queue()
+estado = {"fase": "Listo", "pct": 0, "detalle": "", "version": 0, "guion": 0, "registro": []}
+
+
+def avisar(fase, pct=0, detalle=""):
+    estado.update(fase=fase, pct=max(0, min(100, int(pct))), detalle=detalle)
+
+
+motor = Motor(avisar)
+
+
+def trabajador():
+    while True:
+        nombre, funcion = cola.get()
+        motor.cancelar = False
+        try:
+            avisar(nombre, 0)
+            funcion()
+            if motor.cancelar:
+                avisar("Detenido", 0, nombre)
+                estado["registro"].insert(0, f"⏹ {nombre}")
+            else:
+                avisar("Listo", 100, nombre)
+                estado["registro"].insert(0, f"✅ {nombre}")
+        except Exception as e:
+            traceback.print_exc()
+            if type(e).__name__ == "OutOfMemoryError":
+                motor.liberar()
+                e = "La GPU se quedó sin memoria. Usa un formato rápido o escenas más cortas."
+            avisar("Error", 0, str(e)[:300])
+            estado["registro"].insert(0, f"❌ {nombre}: {str(e)[:200]}")
+        estado["version"] += 1
+
+
+def encolar(nombre, funcion):
+    cola.put((nombre, funcion))
+    gr.Info(f"En cola: {nombre}")
+
+
+series = {}
+
+
+def cargar(nombre):
+    """Una sola copia en memoria de cada serie, para que un trabajo no pise lo que editas mientras."""
+    clave = slug(nombre)
+    if clave not in series:
+        series[clave] = Serie(RAIZ, nombre)
+    return series[clave]
+
+
+def abrir(nombre):
+    if not nombre:
+        raise gr.Error("Primero crea o elige una serie.")
+    return cargar(nombre)
+
+
+def seguro(funcion):
+    """Convierte los errores de datos en avisos de la web."""
+    try:
+        return funcion()
+    except (ValueError, KeyError) as e:
+        raise gr.Error(str(e))
+
+
+# ---------------------------------------------------------------- acciones
+
+def guardar_serie(nombre, premisa, estilo, formato):
+    s = seguro(lambda: cargar(nombre))
+    s.datos.update(premisa=premisa.strip(), estilo=estilo.strip(), formato=formato)
+    s.guardar()
+    gr.Info("Serie guardada")
+    return gr.update(choices=Serie.lista(RAIZ), value=s.datos["nombre"])
+
+
+def fotos_personajes(s):
+    return [(p["imagen"], p["nombre"]) for p in s.datos["personajes"] if p.get("imagen")]
+
+
+def elegir_serie(nombre):
+    if not nombre:
+        return "", "", "", "Horizontal 720p", [], 1, "", None, []
+    s = cargar(nombre)
+    episodios = s.datos["episodios"]
+    numero = episodios[-1]["numero"] if episodios else 1
+    return (s.datos["nombre"], s.datos["premisa"], s.datos["estilo"], s.datos["formato"], fotos_personajes(s),
+            numero, *ver_episodio(nombre, numero))
+
+
+def ver_episodio(serie_nombre, numero):
+    if not serie_nombre:
+        return "", None, []
+    ep = cargar(serie_nombre).episodio(numero or 1)
+    if not ep:
+        return "", None, []
+    cuadros = []
+    for i, e in enumerate(ep["escenas"], 1):
+        imagen = e.get("cuadro") or e.get("ultimo")
+        if imagen and os.path.exists(imagen):
+            cuadros.append((imagen, f"Escena {i}"))
+    video = ep.get("video")
+    return guion_editable(ep), (video if video and os.path.exists(video) else None), cuadros
+
+
+def crear_personaje(serie_nombre, nombre, descripcion, foto):
+    s = seguro(lambda: abrir(serie_nombre))
+    if not nombre.strip() or not descripcion.strip():
+        raise gr.Error("El personaje necesita nombre y descripción.")
+
+    def hacer():
+        destino = s.ruta("personajes", f"{secrets.token_hex(4)}.png")
+        if foto is not None:
+            foto.convert("RGB").save(destino)
+        else:
+            prompt = (f"{s.datos['estilo']}. Character reference of {nombre}: {descripcion}. "
+                      "Full body, front view, neutral pose, plain light background.")
+            motor.imagen(prompt, [], (1024, 1024), secrets.randbelow(2**31), destino)
+        s.poner_personaje(nombre, descripcion, destino)
+
+    encolar(f"Personaje {nombre}", hacer)
+
+
+def pedir_guion(serie_nombre, numero, idea, cuantas):
+    seguro(lambda: abrir(serie_nombre))
+
+    def hacer():
+        escribir_episodio(abrir(serie_nombre), motor, int(numero), idea or "", int(cuantas))
+        estado["guion"] += 1
+
+    encolar(f"Guion del episodio {int(numero)}", hacer)
+
+
+def guardar_guion(serie_nombre, numero, texto):
+    seguro(lambda: abrir(serie_nombre).poner_guion(int(numero), leer_json(texto or "")))
+    gr.Info("Guion guardado")
+
+
+def pedir_cuadros(serie_nombre, numero, texto):
+    guardar_guion(serie_nombre, numero, texto)
+    encolar(f"Cuadros del episodio {int(numero)}",
+            lambda: crear_cuadros(abrir(serie_nombre), motor, int(numero), avisar))
+
+
+def pedir_episodio(serie_nombre, numero, texto):
+    guardar_guion(serie_nombre, numero, texto)
+    encolar(f"Episodio {int(numero)} completo",
+            lambda: producir_episodio(abrir(serie_nombre), motor, int(numero), avisar, lambda: motor.cancelar))
+
+
+def rehacer(serie_nombre, numero, escena):
+    seguro(lambda: abrir(serie_nombre).rehacer_escena(int(numero), int(escena)))
+    gr.Info("Escena borrada. Pulsa «Producir episodio» para rehacer solo lo que falta.")
+
+
+def nuevo_episodio(serie_nombre):
+    s = seguro(lambda: abrir(serie_nombre))
+    return s.siguiente_numero(), "", None, []
+
+
+def detener():
+    motor.cancelar = True
+    while not cola.empty():
+        cola.get_nowait()
+    gr.Info("Cola vaciada; se detiene tras el paso actual")
+
+
+# ---------------------------------------------------------------- panel
+
+def barra(nombre, pct, texto):
+    return (f"<div class='med'><div class='fila'><b>{nombre}</b><span>{html.escape(texto)}</span></div>"
+            f"<div class='riel'><div style='width:{max(0, min(100, pct)):.0f}%'></div></div></div>")
+
+
+def panel():
+    try:
+        salida = subprocess.run(
+            ["nvidia-smi", "--query-gpu=utilization.gpu,memory.used,memory.total", "--format=csv,noheader,nounits"],
+            capture_output=True, text=True, timeout=5).stdout.splitlines()[0]
+        uso, usado, total = [float(x) for x in salida.split(",")]
+    except Exception:
+        uso, usado, total = 0, 0, 1
+    ram, disco = psutil.virtual_memory(), shutil.disk_usage("/")
+    medidores = (
+        barra("GPU", uso, f"{uso:.0f}%")
+        + barra("Memoria GPU", 100 * usado / total, f"{usado / 1024:.1f} / {total / 1024:.0f} GB")
+        + barra("RAM", ram.percent, f"{ram.percent:.0f}% de {ram.total / 1e9:.0f} GB")
+        + barra("Disco", 100 * disco.used / disco.total, f"{disco.used / 1e9:.0f} / {disco.total / 1e9:.0f} GB")
+    )
+    return (
+        f"<div class='medidores'>{medidores}</div><div class='progreso'><div class='pct'>{estado['pct']}%</div>"
+        f"<div class='info'><b>{html.escape(estado['fase'])}</b><br>{html.escape(estado['detalle'])}<br>"
+        f"<small>{cola.qsize()} en cola</small></div>"
+        f"<div class='riel grande'><div style='width:{estado['pct']}%'></div></div></div>"
+    )
+
+
+def refrescar(serie_nombre, numero, visto, visto_guion):
+    registro = "\n".join(estado["registro"][:15])
+    guion, video, cuadros, fotos = gr.skip(), gr.skip(), gr.skip(), gr.skip()
+    nuevo_visto = visto_guion
+    if visto != estado["version"] and serie_nombre:
+        texto, video, cuadros = ver_episodio(serie_nombre, numero)
+        fotos = fotos_personajes(cargar(serie_nombre))
+        # el guion solo se reemplaza cuando hay uno nuevo, para no pisar lo que se está editando
+        if visto_guion != estado["guion"]:
+            guion = texto
+            nuevo_visto = estado["guion"]
+    return panel(), registro, guion, video, cuadros, fotos, estado["version"], nuevo_visto
+
+
+CSS = """<style>
+.cabecera{padding:18px 22px;border-radius:16px;background:linear-gradient(110deg,#0f766e,#4f46e5,#db2777);color:#fff}
+.cabecera h1{color:#fff;margin:0;font-size:26px}
+.medidores{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px;margin-bottom:10px}
+.med,.progreso{border:1px solid rgba(128,128,128,.3);border-radius:12px;padding:10px 14px}
+.fila{display:flex;justify-content:space-between;font-size:13px;margin-bottom:6px}
+.riel{height:8px;border-radius:8px;background:rgba(128,128,128,.25);overflow:hidden}
+.riel div{height:100%;background:linear-gradient(90deg,#0f766e,#db2777);transition:width .6s}
+.progreso{display:flex;flex-wrap:wrap;align-items:center;gap:16px}
+.pct{font-size:40px;font-weight:800;min-width:105px}.info{flex:1}
+.riel.grande{height:14px;flex-basis:100%}
+</style>"""
+
+with gr.Blocks(title="Estudio de series") as web:
+    gr.HTML(CSS + "<div class='cabecera'><h1>🎞️ Estudio de series animadas</h1>"
+            "Personajes fijos · episodios que continúan la historia · voz y sonido</div>")
+    panel_html = gr.HTML()
+    visto, visto_guion = gr.State(-1), gr.State(0)
+    with gr.Row():
+        serie_actual = gr.Dropdown(Serie.lista(RAIZ), value=None, label="Serie abierta", scale=3)
+        b_detener = gr.Button("⏹ Detener todo", scale=1)
+
+    with gr.Tabs():
+        with gr.Tab("1. Serie"):
+            nombre = gr.Textbox(label="Nombre de la serie")
+            premisa = gr.Textbox(label="Premisa (de qué trata, dónde pasa)", lines=3)
+            estilo = gr.Textbox(label="Estilo visual (en inglés)", lines=2,
+                                placeholder="2D anime style, clean line art, soft cel shading, vivid colors")
+            formato = gr.Radio(list(FORMATOS), value="Horizontal 720p", label="Formato")
+            b_serie = gr.Button("💾 Crear o guardar serie", variant="primary")
+        with gr.Tab("2. Personajes"):
+            with gr.Row():
+                with gr.Column():
+                    p_nombre = gr.Textbox(label="Nombre")
+                    p_desc = gr.Textbox(label="Descripción física y ropa (en inglés)", lines=4,
+                                        placeholder="a 10 year old girl, short black hair, round glasses, yellow raincoat")
+                    p_foto = gr.Image(type="pil", label="Tu propio dibujo (opcional)")
+                    b_personaje = gr.Button("🎨 Crear personaje", variant="primary")
+                reparto = gr.Gallery(label="Reparto", columns=3)
+        with gr.Tab("3. Episodios"):
+            with gr.Row():
+                numero = gr.Number(value=1, precision=0, label="Episodio")
+                b_nuevo = gr.Button("➕ Continuar la historia (siguiente episodio)")
+            idea = gr.Textbox(label="Idea para este episodio (opcional)", lines=2)
+            cuantas = gr.Slider(2, 20, value=6, step=1, label="Número de escenas")
+            b_guion = gr.Button("✍️ Escribir guion", variant="primary")
+            guion = gr.Code(label="Guion (puedes editarlo)", language="json", interactive=True, lines=18)
+            with gr.Row():
+                b_guardar = gr.Button("💾 Guardar guion")
+                b_cuadros = gr.Button("🖼 Ver cuadros primero")
+                b_producir = gr.Button("🎬 Producir episodio", variant="primary")
+            cuadros = gr.Gallery(label="Cuadros de las escenas", columns=4)
+            video = gr.Video(label="Episodio terminado")
+            with gr.Row():
+                n_escena = gr.Number(value=1, precision=0, label="Escena que no te gustó")
+                b_rehacer = gr.Button("🔁 Rehacer esa escena")
+        with gr.Tab("Registro"):
+            registro = gr.Textbox(label="Actividad", lines=12, interactive=False)
+
+    datos_serie = [nombre, premisa, estilo, formato, reparto, numero, guion, video, cuadros]
+    b_serie.click(guardar_serie, [nombre, premisa, estilo, formato], serie_actual)
+    serie_actual.change(elegir_serie, serie_actual, datos_serie)
+    b_personaje.click(crear_personaje, [serie_actual, p_nombre, p_desc, p_foto], None)
+    numero.submit(ver_episodio, [serie_actual, numero], [guion, video, cuadros])
+    b_nuevo.click(nuevo_episodio, serie_actual, [numero, guion, video, cuadros])
+    b_guion.click(pedir_guion, [serie_actual, numero, idea, cuantas], None)
+    b_guardar.click(guardar_guion, [serie_actual, numero, guion], None)
+    b_cuadros.click(pedir_cuadros, [serie_actual, numero, guion], None)
+    b_producir.click(pedir_episodio, [serie_actual, numero, guion], None)
+    b_rehacer.click(rehacer, [serie_actual, numero, n_escena], None)
+    b_detener.click(detener, None, None)
+
+    entradas = [serie_actual, numero, visto, visto_guion]
+    salidas = [panel_html, registro, guion, video, cuadros, reparto, visto, visto_guion]
+    web.load(lambda: gr.update(choices=Serie.lista(RAIZ)), None, serie_actual)
+    gr.Timer(2).tick(refrescar, entradas, salidas, show_progress="hidden")
+
+
+if __name__ == "__main__":
+    threading.Thread(target=trabajador, daemon=True).start()
+    acceso = None
+    if os.environ.get("USAR_PASSWORD", "1") == "1":
+        acceso = ("admin", secrets.token_urlsafe(6))
+        print("\n" + "=" * 50)
+        print(f"  Usuario: {acceso[0]}")
+        print(f"  Contraseña: {acceso[1]}")
+        print("=" * 50 + "\n", flush=True)
+    web.queue().launch(share=True, auth=acceso, allowed_paths=[RAIZ], show_error=True)

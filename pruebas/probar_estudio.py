@@ -1,0 +1,106 @@
+"""Prueba la lógica de series con un motor simulado. Requiere ffmpeg."""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "estudio"))
+import serie as s
+
+
+class MotorFalso:
+    def __init__(self):
+        self.imagenes, self.videos, self.mensajes = [], [], []
+        self.respuestas = []
+
+    def escribir(self, mensajes):
+        self.mensajes = mensajes
+        return self.respuestas.pop(0)
+
+    def imagen(self, prompt, refs, tamano, semilla, destino):
+        self.imagenes.append((prompt, refs, semilla))
+        open(destino, "w").write("png")
+
+    def animar(self, prompt, inicio, tamano, segundos, semilla, clip, ultimo, progreso):
+        assert os.path.exists(inicio)
+        assert (segundos * 24) % 8 == 0
+        self.videos.append((prompt, inicio, semilla))
+        progreso(0.5)
+        subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", "color=s=64x64:d=1:r=24",
+                        "-f", "lavfi", "-i", "anullsrc=d=1", "-shortest", "-pix_fmt", "yuv420p", clip], check=True)
+        open(ultimo, "w").write("fin")
+        return True
+
+
+def guion(*continuar):
+    return {"titulo": "Piloto", "resumen": "Luna encuentra un mapa.", "escenas": [
+        {"accion": f"scene {i}", "personajes": ["luna"], "hablante": "Luna", "dialogo": "¡Mira!",
+         "continuar": c, "segundos": 4} for i, c in enumerate(continuar)]}
+
+
+raiz = tempfile.mkdtemp()
+try:
+    assert shutil.which("ffmpeg"), "falta ffmpeg"
+    serie = s.Serie(raiz, "Las Aventuras de Lúna")
+    serie.datos.update(premisa="Una niña exploradora", estilo="2D anime")
+    serie.poner_personaje("Luna", "girl, yellow raincoat", "/ref/luna.png")
+    assert s.Serie.lista(raiz) == ["Las Aventuras de Lúna"]
+
+    motor = MotorFalso()
+    motor.respuestas = ["esto no es json", "<think>x</think>\n```json\n" + json.dumps(guion(False, True, False)) + "\n```"]
+    s.escribir_episodio(serie, motor, 1, "un mapa", 3)
+    video = s.producir_episodio(serie, motor, 1, lambda *a: None)
+    assert os.path.getsize(video) > 0
+    assert len(motor.imagenes) == 2 and len(motor.videos) == 3
+    assert motor.imagenes[0][1] == ["/ref/luna.png"] and "reference image 1" in motor.imagenes[0][0]
+    assert motor.videos[1][1].endswith("escena01_fin.png")  # la escena 2 continúa la 1
+    assert 'says in Spanish, "¡Mira!"' in motor.videos[0][0]
+    print("episodio 1: OK")
+
+    # episodio 2: recuerda el anterior y puede continuar su último cuadro
+    motor.respuestas = [json.dumps(guion(True, False))]
+    serie = s.Serie(raiz, "Las Aventuras de Lúna")
+    s.escribir_episodio(serie, motor, serie.siguiente_numero(), "", 2)
+    assert "Luna encuentra un mapa." in motor.mensajes[1]["content"]
+    motor.videos.clear()
+    s.producir_episodio(serie, motor, 2, lambda *a: None)
+    assert motor.videos[0][1].endswith(os.path.join("ep01", "escena03_fin.png"))
+    print("episodio 2 con memoria: OK")
+
+    # rehacer la escena 1 también rehace la que la continúa, pero no la 3
+    semilla_antes = motor.videos[0][2]
+    serie.rehacer_escena(1, 1)
+    motor.videos.clear()
+    s.producir_episodio(serie, motor, 1, lambda *a: None)
+    assert len(motor.videos) == 2
+    print("rehacer escena: OK")
+
+    # guardar sin cambios no repite trabajo; cambiar la escena 1 invalida también la 2
+    ep = serie.episodio(1)
+    serie.poner_guion(1, json.loads(s.guion_editable(ep)))
+    motor.videos.clear()
+    s.producir_episodio(serie, motor, 1, lambda *a: None)
+    assert motor.videos == []
+    serie.poner_guion(1, json.loads(s.guion_editable(serie.episodio(1))))
+    assert serie.episodio(1).get("video"), "guardar sin cambios no debe perder el video"
+    editado = json.loads(s.guion_editable(serie.episodio(1)))
+    editado["escenas"][0]["accion"] = "new action"
+    serie.poner_guion(1, editado)
+    s.producir_episodio(serie, motor, 1, lambda *a: None)
+    assert len(motor.videos) == 2, len(motor.videos)
+    print("editar guion: OK")
+
+    # detener
+    serie.rehacer_escena(1, 3)
+    assert s.producir_episodio(serie, motor, 1, lambda *a: None, lambda: True) is None
+    for malo in ({}, {"escenas": []}, {"escenas": [{}]}):
+        try:
+            s.validar_guion(malo)
+            raise AssertionError("debió fallar")
+        except ValueError:
+            pass
+    print("detener y validar: OK")
+finally:
+    shutil.rmtree(raiz)
