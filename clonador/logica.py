@@ -1,20 +1,85 @@
 """Todo lo que no necesita GPU: preparar audios, partir el texto, guardar voces y unir el resultado."""
+import difflib
 import json
 import os
 import re
 import shutil
 import subprocess
+import textwrap
 import unicodedata
 import wave
 
 import numpy as np
 
-MAX_REFERENCIA = 30  # segundos
+MAX_REFERENCIA = 20  # segundos; muestras más largas pueden trabar el modelo
+CARPETA_POR_DEFECTO = "clonador_voz/audios"
+# modelo de voz: (repositorio, versión exacta)
+MODELOS_VOZ = {
+    "Calidad (1.7B)": ("Qwen/Qwen3-TTS-12Hz-1.7B-Base", "fd4b254389122332181a7c3db7f27e918eec64e3"),
+    "Rápido (0.6B)": ("Qwen/Qwen3-TTS-12Hz-0.6B-Base", "5d83992436eae1d760afd27aff78a71d676296fc"),
+}
+OIDO = "openai/whisper-large-v3-turbo"  # escribe lo que dice la muestra
+EDITOR = ("Qwen/Qwen3-1.7B", "70d244cc86ccca08cf5af4e1e306ecf908b1ad5e")  # ordena el texto antes de leerlo
+
+# estilo: (pausa por línea, pausa entre estrofas, velocidad, expresividad, cómo debe ordenarlo la IA)
+ESTILOS = {
+    "Narración": (0.45, 0.9, 0.96, 0.9, "una narración fluida, con una o dos oraciones por línea"),
+    "Cuento": (0.6, 1.2, 0.93, 1.0, "un cuento contado en voz alta, con frases cortas y claras"),
+    "Poema": (0.75, 1.5, 0.9, 0.9, "un poema, con un verso por línea y una línea en blanco entre estrofas"),
+    "Anuncio": (0.25, 0.5, 1.08, 1.0, "un anuncio con energía, con frases muy cortas y exclamaciones donde den fuerza"),
+    "Noticias": (0.35, 0.8, 1.02, 0.7, "un noticiero, con oraciones claras y directas, una por línea"),
+    "Meditación": (1.5, 3.0, 0.85, 0.7, "una meditación pausada, con una idea corta por línea"),
+    "Diálogo": (0.35, 0.8, 1.0, 1.0, "un diálogo, con cada intervención en su propia línea"),
+}
+AUTOMATICO = "Automático"
 
 
 def nombre_archivo(texto):
     limpio = unicodedata.normalize("NFKD", texto or "").encode("ascii", "ignore").decode().lower()
     return re.sub(r"[^a-z0-9]+", "_", limpio).strip("_")[:40]
+
+
+def carpeta_destino(base, texto):
+    """La carpeta que escribe el usuario, siempre dentro de base."""
+    partes = [_limpiar(p) for p in (texto or "").replace("\\", "/").split("/")]
+    partes = [p for p in partes if p] or CARPETA_POR_DEFECTO.split("/")
+    carpeta = os.path.join(base, *partes)
+    os.makedirs(carpeta, exist_ok=True)
+    return carpeta
+
+
+def _limpiar(nombre):
+    """Quita lo que no puede ir en un nombre de archivo, sin perder espacios ni acentos."""
+    return re.sub(r'[\\/:*?"<>|\x00-\x1f]', "", nombre or "").strip(" .")[:80]
+
+
+def nombre_libre(carpeta, nombre, texto):
+    """El nombre pedido (o uno sacado del texto) sin pisar un audio que ya exista."""
+    base = _limpiar(nombre) or nombre_archivo(texto) or "audio"
+    elegido, n = base, 1
+    while any(os.path.exists(os.path.join(carpeta, elegido + e)) for e in (".wav", ".mp3")):
+        n += 1
+        elegido = f"{base}_{n}"
+    return elegido
+
+
+def guardar_subtitulos(trozos, duraciones, velocidad, destino, ancho=56):
+    """Subtítulos cortos: cada parte se divide y su tiempo se reparte según las letras."""
+    def marca(s):
+        ms = int(round(s * 1000))
+        return f"{ms // 3600000:02d}:{ms // 60000 % 60:02d}:{ms // 1000 % 60:02d},{ms % 1000:03d}"
+
+    t, bloques = 0.0, []
+    for (texto, pausa), dura in zip(trozos, duraciones):
+        cortos = textwrap.wrap(texto, ancho) or [texto]
+        letras = sum(len(c) for c in cortos)
+        for corto in cortos:
+            parte = dura * len(corto) / letras
+            bloques.append(f"{len(bloques) + 1}\n{marca(t / velocidad)} --> {marca((t + parte) / velocidad)}\n{corto}\n")
+            t += parte
+        t += pausa
+    with open(destino, "w", encoding="utf-8") as f:
+        f.write("\n".join(bloques))
 
 
 def _ffmpeg(argumentos):
@@ -28,15 +93,17 @@ def duracion(ruta):
         return w.getnframes() / w.getframerate()
 
 
-def preparar_referencia(origen, destino):
-    """Deja el audio de muestra en mono, sin silencios en las puntas, parejo y de máximo 30 s."""
+def preparar_referencia(origen, destino, desde=0, limpiar=False):
+    """Muestra en mono, sin silencios en las puntas, pareja y corta. Sirve audio o video."""
     recorte = "silenceremove=start_periods=1:start_threshold=-45dB:start_silence=0.1"
-    filtro = f"{recorte},areverse,{recorte},areverse,loudnorm=I=-20:TP=-2"
-    _ffmpeg(["-i", origen, "-vn", "-af", filtro, "-t", str(MAX_REFERENCIA), "-ac", "1", "-ar", "24000",
+    ruido = "highpass=f=70,afftdn=nr=14:nf=-35," if limpiar else ""
+    filtro = f"{ruido}{recorte},areverse,{recorte},areverse,loudnorm=I=-20:TP=-2"
+    salto = ["-ss", str(float(desde))] if desde and float(desde) > 0 else []
+    _ffmpeg([*salto, "-i", origen, "-vn", "-af", filtro, "-t", str(MAX_REFERENCIA), "-ac", "1", "-ar", "24000",
              "-c:a", "pcm_s16le", destino])
     segundos = duracion(destino)
     if segundos < 3:
-        raise ValueError("La muestra es muy corta. Usa al menos 3 segundos de voz; lo ideal son 10 a 20.")
+        raise ValueError("La muestra es muy corta. Usa al menos 3 segundos de voz; lo ideal son 7 a 15.")
     return segundos
 
 
@@ -67,8 +134,225 @@ def partir_texto(texto, maximo=220):
     return trozos
 
 
-def guardar_audio(piezas, frecuencia, pausas, destino_sin_extension, velocidad=1.0):
-    """Une las piezas con sus pausas y guarda WAV y MP3."""
+# -------------------------------------------------------------------- texto
+
+CODIGOS = {"Español": "es", "Inglés": "en", "Portugués": "pt", "Francés": "fr", "Alemán": "de", "Italiano": "it"}
+_MONEDA = {"es": ("peso", "pesos"), "en": ("dollar", "dollars")}
+_PORCIENTO = {"es": "por ciento", "en": "percent", "pt": "por cento", "fr": "pour cent", "de": "Prozent", "it": "per cento"}
+
+
+def _en_palabras(numero, codigo):
+    try:
+        from num2words import num2words
+    except ImportError:
+        return None
+    limpio = re.sub(r"(?<=\d)[.,](?=\d{3}(\D|$))", "", numero).replace(",", ".")
+    try:
+        return num2words(float(limpio) if "." in limpio else int(limpio), lang=codigo)
+    except (ValueError, NotImplementedError, OverflowError):
+        return None
+
+
+def leer_numeros(texto, codigo):
+    """«$25» y «50%» se escriben como se dicen. No toca cosas como MP3 o A100."""
+    if not codigo:
+        return texto
+
+    def cambiar(m):
+        palabras = _en_palabras(m["n"], codigo)
+        if palabras is None:
+            return m[0]
+        if m["moneda"] and codigo in _MONEDA:
+            uno, varios = _MONEDA[codigo]
+            if palabras in ("uno", "one"):
+                return f"{'un' if codigo == 'es' else palabras} {uno}"
+            return f"{palabras} {varios}"
+        if m["por"]:
+            return f"{palabras} {_PORCIENTO[codigo]}"
+        return (m["moneda"] or "") + palabras
+
+    return re.sub(r"(?<![\w.,])(?P<moneda>\$)?(?P<n>\d+(?:[.,]\d+)*)(?P<por>\s?%)?(?!\w)", cambiar, texto)
+
+
+def pronunciar(texto, diccionario):
+    """Cambia las palabras del diccionario («Nike = Naiki») por cómo suenan."""
+    for linea in (diccionario or "").splitlines():
+        palabra, igual, suena = linea.partition("=")
+        if igual and palabra.strip():
+            texto = re.sub(rf"(?<!\w){re.escape(palabra.strip())}(?!\w)", lambda _: suena.strip(), texto,
+                           flags=re.IGNORECASE)
+    return texto
+
+
+def guion(texto, voces_guardadas, pausa_linea=0.6, pausa_estrofa=None):
+    """Convierte el texto en partes (voz, frase, pausa).
+
+    Una línea «Ana: hola» usa la voz guardada «Ana». «[pausa 1.5]» deja ese silencio.
+    Una línea en blanco separa estrofas o párrafos.
+    """
+    conocidas = {nombre_archivo(v): v for v in voces_guardadas}
+    partes = []
+    for linea in (x.strip() for x in (texto or "").split("\n")):
+        if not linea:
+            if partes and pausa_estrofa:
+                partes[-1] = (*partes[-1][:2], max(partes[-1][2], pausa_estrofa))
+            continue
+        voz = None
+        antes, dos_puntos, resto = linea.partition(":")
+        if dos_puntos and nombre_archivo(antes) in conocidas:
+            voz, linea = conocidas[nombre_archivo(antes)], resto
+        pedazos = _PAUSA.split(linea)
+        nuevas = len(partes)
+        for i in range(0, len(pedazos), 2):
+            trozos = partir_texto(pedazos[i])
+            if i + 1 < len(pedazos):
+                pausa = min(10.0, float(pedazos[i + 1].replace(",", ".") or 1))
+                if trozos:
+                    trozos[-1] = (trozos[-1][0], pausa)
+                elif partes:
+                    partes[-1] = (*partes[-1][:2], pausa)
+            partes += [(voz, frase, pausa_) for frase, pausa_ in trozos]
+        termina_en_marca = len(pedazos) > 1 and not pedazos[-1].strip()
+        if len(partes) > nuevas and not termina_en_marca:
+            partes[-1] = (*partes[-1][:2], pausa_linea)
+    return partes
+
+
+# -------------------------------------------------------------------- lectura natural
+
+_PAUSA = re.compile(r"\[\s*pausa\s*([\d.,]*)\s*\]", re.IGNORECASE)
+_ABREVIATURAS = {"etc.": "etcétera", "sr.": "señor", "sra.": "señora", "srta.": "señorita", "dr.": "doctor",
+                 "dra.": "doctora", "p. ej.": "por ejemplo", "ud.": "usted", "uds.": "ustedes"}
+
+
+def _limpiar_frase(t, espanol):
+    t = re.sub(r"https?://\S+|www\.\S+", " ", t)
+    if espanol:
+        t = re.sub(r"\s?°\s?C\b|(?<=\d)\s?°", " grados", t)
+    t = "".join(c for c in t if unicodedata.category(c) not in ("So", "Sk", "Cf", "Mn") or c in "´`¨"
+                or unicodedata.combining(c))
+    t = re.sub(r'[*_#`~|<>"«»“”„‘’\^{}]+', " ", t)
+    t = re.sub(r"^\s*(?:[-•·]+|\d+[.)])\s+", "", t)          # viñetas y listas numeradas
+    if espanol:
+        for corta, larga in _ABREVIATURAS.items():
+            t = re.sub(rf"(?<!\w){re.escape(corta)}", larga, t, flags=re.IGNORECASE)
+        t = re.sub(r"\s*&\s*", " y ", t)
+        t = re.sub(r"(?<=\d)\s*\+\s*(?=\d)", " más ", t)
+        t = re.sub(r"\s*=\s*", " igual a ", t)
+        t = re.sub(r"@", " arroba ", t)
+    t = re.sub(r"\s*[()\[\]]\s*|\s+[-–—]+\s+|[–—]", ", ", t)
+    t = re.sub(r"(?<!\d):|:(?!\d)|;", ",", t)
+    t = re.sub(r"…|\.{2,}", ".", t)
+    t = re.sub(r"([!?¡¿])\1+", r"\1", t)
+    t = re.sub(r"\b[A-ZÁÉÍÓÚÑ]{5,}\b", lambda m: m[0].capitalize(), t)   # MAYÚSCULAS se deletrean
+    t = re.sub(r"\s+([,.!?])", r"\1", re.sub(r"\s+", " ", t))
+    t = re.sub(r",(?:\s*,)+", ",", t)
+    t = re.sub(r",\s*(?=[.!?]|$)", "", t)
+    return t.strip(" ,")
+
+
+def limpiar(texto, voces_guardadas=(), espanol=True):
+    """Quita lo que un lector de voz diría en voz alta o leería mal. Conserva pausas, estrofas y voces."""
+    conocidas = {nombre_archivo(v) for v in voces_guardadas}
+    lineas = []
+    for linea in (texto or "").split("\n"):
+        prefijo = ""
+        antes, dos_puntos, resto = linea.partition(":")
+        if dos_puntos and nombre_archivo(antes) in conocidas:
+            prefijo, linea = antes.strip() + ": ", resto
+        pedazos = _PAUSA.split(linea)
+        limpia = ""
+        for i in range(0, len(pedazos), 2):
+            limpia += " " + _limpiar_frase(pedazos[i], espanol)
+            if i + 1 < len(pedazos):
+                limpia += f" [pausa {pedazos[i + 1] or 1}]"
+        limpia = limpia.strip()
+        lineas.append(prefijo + limpia if re.search(r"\w", limpia) else "")
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(lineas)).strip()
+
+
+def quitar_comas(frase):
+    """El modelo nunca ve una coma, salvo las de un número como 1,500."""
+    return re.sub(r"\s+", " ", re.sub(r"(?<!\d),|,(?!\d)", " ", frase)).strip()
+
+
+def detectar_estilo(texto, voces_guardadas=()):
+    lineas = [x.strip() for x in (texto or "").split("\n") if x.strip()]
+    conocidas = {nombre_archivo(v) for v in voces_guardadas}
+    if sum(":" in x and nombre_archivo(x.partition(":")[0]) in conocidas for x in lineas) >= 2 \
+            or sum(x.startswith(("—", "–")) for x in lineas) >= 2:
+        return "Diálogo"
+    if len(lineas) >= 3 and sum(len(x) < 60 for x in lineas) >= 0.7 * len(lineas) \
+            and sum(not x.endswith((".", "!", "?")) for x in lineas) >= 0.5 * len(lineas):
+        return "Poema"
+    if re.search(r"\b(oferta|descuento|promoci[oó]n|compra ya|s[ií]guenos|s[ií]gueme|solo por hoy)\b", texto or "",
+                 re.IGNORECASE) or (texto or "").count("!") >= 3:
+        return "Anuncio"
+    return "Narración"
+
+
+def mensajes_editor(texto, estilo):
+    sistema = (
+        "Preparas textos para que una voz los lea en voz alta. "
+        f"Ordénalo como {ESTILOS[estilo][4]}. "
+        "Reglas estrictas: NO cambies, agregues, quites ni reordenes palabras; solo puedes ajustar la puntuación "
+        "y los saltos de línea. Conserva tal cual las marcas como [pausa 1] y los nombres seguidos de dos puntos "
+        "al inicio de una línea. Quita emojis y símbolos. Responde SOLO con el texto ordenado."
+    )
+    return [{"role": "system", "content": sistema}, {"role": "user", "content": texto}]
+
+
+def _palabras(texto):
+    t = unicodedata.normalize("NFKD", leer_numeros(texto, "es").lower())
+    return re.findall(r"\w+", "".join(c for c in t if not unicodedata.combining(c)))
+
+
+def mismas_palabras(original, nuevo, voces_guardadas=()):
+    """La IA solo puede acomodar el texto: si cambió palabras, pausas o voces, no se usa."""
+    if len(_PAUSA.findall(original)) != len(_PAUSA.findall(nuevo)):
+        return False
+    conocidas = {nombre_archivo(v) for v in voces_guardadas}
+
+    def hablan(t):
+        return [nombre_archivo(x.partition(":")[0]) for x in t.split("\n")
+                if ":" in x and nombre_archivo(x.partition(":")[0]) in conocidas]
+
+    if hablan(original) != hablan(nuevo):
+        return False
+    a, b = _palabras(original), _palabras(nuevo)
+    return bool(a) and difflib.SequenceMatcher(None, a, b, autojunk=False).ratio() >= 0.95
+
+
+def dice_signos(esperado, oido):
+    """¿Leyó en voz alta un signo que no estaba escrito como palabra?"""
+    signos = r"\b(comas?|punto y coma|dos puntos|comillas|par[eé]ntesis|asterisco|gui[oó]n)\b"
+    return len(re.findall(signos, oido.lower())) > len(re.findall(signos, esperado.lower()))
+
+
+def parecido(esperado, oido, codigo=None):
+    """De 0 a 1: cuánto se parece lo que se oyó a lo que debía decir."""
+    def plano(t):
+        t = unicodedata.normalize("NFKD", leer_numeros(t, codigo).lower())
+        return " ".join(re.findall(r"\w+", "".join(c for c in t if not unicodedata.combining(c))))
+
+    return difflib.SequenceMatcher(None, plano(esperado), plano(oido), autojunk=False).ratio()
+
+
+# -------------------------------------------------------------------- audio
+
+def recortar_silencio(audio, frecuencia, margen=0.08):
+    """Quita el silencio de las puntas de cada parte para que las pausas salgan parejas."""
+    audio = np.asarray(audio, dtype=np.float32).reshape(-1)
+    fuerte = np.flatnonzero(np.abs(audio) > 0.01)
+    if not len(fuerte):
+        return audio
+    extra = int(margen * frecuencia)
+    return audio[max(0, fuerte[0] - extra):fuerte[-1] + extra + 1]
+
+
+def guardar_audio(piezas, frecuencia, pausas, destino_sin_extension, velocidad=1.0, parejo=True,
+                  musica=None, vol_musica=0.15):
+    """Une las piezas con sus pausas y guarda WAV y MP3. Puede igualar el volumen y poner música."""
     partes = []
     for i, (pieza, pausa) in enumerate(zip(piezas, pausas)):
         partes.append(np.asarray(pieza, dtype=np.float32).reshape(-1))
@@ -81,13 +365,56 @@ def guardar_audio(piezas, frecuencia, pausas, destino_sin_extension, velocidad=1
         w.setsampwidth(2)
         w.setframerate(frecuencia)
         w.writeframes(muestras.tobytes())
+
+    filtros = []
     if abs(velocidad - 1.0) > 0.01:
-        _ffmpeg(["-i", crudo, "-af", f"atempo={float(velocidad):.2f}", final])
-        os.remove(crudo)
+        filtros.append(f"atempo={float(velocidad):.2f}")
+    if parejo:
+        filtros.append("loudnorm=I=-16:TP=-1.5")  # volumen habitual de redes y podcast
+    voz = ",".join(filtros) or "anull"
+    if musica:
+        # la música se repite y baja sola mientras se habla
+        mezcla = (f"[0:a]{voz},aresample=48000,asplit=2[voz][guia];"
+                  f"[1:a]aresample=48000,volume={float(vol_musica):.2f}[m];"
+                  "[m][guia]sidechaincompress=threshold=0.02:ratio=8:attack=20:release=400[baja];"
+                  "[voz][baja]amix=inputs=2:duration=first:normalize=0[a]")
+        _ffmpeg(["-i", crudo, "-stream_loop", "-1", "-i", musica, "-filter_complex", mezcla, "-map", "[a]",
+                 "-c:a", "pcm_s16le", final])
     else:
-        os.replace(crudo, final)
+        _ffmpeg(["-i", crudo, "-af", voz, "-ar", "48000", "-c:a", "pcm_s16le", final])
+    os.remove(crudo)
     _ffmpeg(["-i", final, "-b:a", "192k", "-metadata", "comment=Voz generada con IA", mp3])
     return final, mp3
+
+
+def hacer_video(audio, subtitulos, destino, imagen=None):
+    """Video vertical para redes: fondo, ondas de la voz y subtítulos."""
+    if imagen:
+        fondo = ["-loop", "1", "-i", os.path.abspath(imagen)]
+        base = "[0:v]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,setsar=1[f]"
+    else:
+        fondo = ["-f", "lavfi", "-i", "color=c=0x14141c:s=1080x1920:r=30"]
+        base = "[0:v]null[f]"
+    ondas = f"{base};[1:a]showwaves=s=900x240:mode=cline:rate=30:colors=white[o];[f][o]overlay=90:860"
+    estilo = "FontSize=11,Outline=1,Alignment=2,MarginV=55"
+
+    def correr(extra):
+        return subprocess.run(
+            ["ffmpeg", "-y", "-loglevel", "error", *fondo, "-i", os.path.abspath(audio),
+             "-filter_complex", f"{ondas}{extra}[v]", "-map", "[v]", "-map", "1:a", "-r", "30",
+             "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k",
+             "-shortest", os.path.abspath(destino)],
+            capture_output=True, text=True, cwd=os.path.dirname(os.path.abspath(subtitulos)),
+        )
+
+    nombre = os.path.basename(subtitulos).replace("\\", "\\\\").replace("'", "\\'").replace(":", "\\:")
+    r = correr(f",subtitles='{nombre}':force_style='{estilo}'")
+    if r.returncode:  # sin soporte de subtítulos: el video sale igual, sin ellos
+        print(f"Video sin subtítulos: {r.stderr[-200:]}", flush=True)
+        r = correr("")
+    if r.returncode:
+        raise ValueError(f"No se pudo crear el video: {r.stderr[-200:]}")
+    return destino
 
 
 class Voces:
@@ -125,3 +452,22 @@ class Voces:
         for ruta in self._rutas(nombre):
             if os.path.exists(ruta):
                 os.remove(ruta)
+
+
+def bajar_modelos():
+    """Deja todos los modelos en el disco antes de abrir la web."""
+    import time
+
+    from huggingface_hub import snapshot_download
+
+    lista = [(n, r, v) for n, (r, v) in MODELOS_VOZ.items()]
+    lista += [("Transcriptor", OIDO, None), ("Editor de texto", *EDITOR)]
+    inicio = time.time()
+    for i, (nombre, repo, version) in enumerate(lista, 1):
+        print(f"[{i}/{len(lista)}] {nombre}", flush=True)
+        snapshot_download(repo, revision=version, ignore_patterns=["*.bin", "*.msgpack", "*.h5", "*fp32*"])
+    print(f"Modelos en el disco en {(time.time() - inicio) / 60:.1f} minutos", flush=True)
+
+
+if __name__ == "__main__":
+    bajar_modelos()
