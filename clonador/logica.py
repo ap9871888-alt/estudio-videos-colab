@@ -20,7 +20,8 @@ MODELOS_VOZ = {
     "Rápido (0.6B)": ("Qwen/Qwen3-TTS-12Hz-0.6B-Base", "5d83992436eae1d760afd27aff78a71d676296fc"),
 }
 OIDO = "openai/whisper-large-v3-turbo"  # escribe lo que dice la muestra
-EDITOR = ("Qwen/Qwen3-1.7B", "70d244cc86ccca08cf5af4e1e306ecf908b1ad5e")  # ordena el texto antes de leerlo
+EDITOR = ("Qwen/Qwen3-1.7B", "70d244cc86ccca08cf5af4e1e306ecf908b1ad5e")  # ordena el texto y siente las frases
+EDITOR_GRANDE = ("Qwen/Qwen3-4B", "1cfa9a7208912126459214e8b04321603b3df60c")  # con 20 GB de GPU o más
 
 # estilo: (pausa por línea, pausa entre estrofas, velocidad, expresividad, cómo debe ordenarlo la IA)
 ESTILOS = {
@@ -225,15 +226,18 @@ def pronunciar(texto, diccionario):
     return texto
 
 
-def guion(texto, voces_guardadas, pausa_linea=0.6, pausa_estrofa=None, seguir=False):
+def guion(texto, voces_guardadas, pausa_linea=0.6, pausa_estrofa=None, seguir=False, emociones=None):
     """Convierte el texto en partes (voz, frase, pausa).
 
     Una línea «Ana: hola» usa la voz guardada «Ana». «[pausa 1.5]» deja ese silencio.
     Una línea en blanco separa estrofas o párrafos. Con «seguir», una línea sin nombre
-    la dice la misma voz que la anterior.
+    la dice la misma voz que la anterior. «[triste]» o «[alegre]» cambian la emoción hasta
+    el final de la línea, y «jajaja», «[risa]» o «[suspiro]» quedan como un sonido aparte.
+    En la lista «emociones» (si se pasa) queda una por parte; None = que la decida la IA.
     """
     conocidas = {nombre_archivo(v): v for v in voces_guardadas}
     partes, anterior = [], None
+    emociones = [] if emociones is None else emociones
     for linea in (x.strip() for x in (texto or "").split("\n")):
         if not linea:
             if partes and pausa_estrofa:
@@ -245,26 +249,43 @@ def guion(texto, voces_guardadas, pausa_linea=0.6, pausa_estrofa=None, seguir=Fa
             voz, linea = conocidas[nombre_archivo(antes)], resto
         if seguir:
             voz = anterior = voz or anterior
-        pedazos = _PAUSA.split(linea)
-        nuevas = len(partes)
-        for i in range(0, len(pedazos), 2):
-            trozos = partir_texto(pedazos[i])
-            if i + 1 < len(pedazos):
-                pausa = min(10.0, float(pedazos[i + 1].replace(",", ".") or 1))
-                if trozos:
-                    trozos[-1] = (trozos[-1][0], pausa)
-                elif partes:
-                    partes[-1] = (*partes[-1][:2], pausa)
-            partes += [(voz, frase, pausa_) for frase, pausa_ in trozos]
-        termina_en_marca = len(pedazos) > 1 and not pedazos[-1].strip()
-        if len(partes) > nuevas and not termina_en_marca:
+        pedazos = _MARCA.split(linea)  # texto, marca, risa, texto, marca, risa, texto…
+        nuevas, emocion, pausado = len(partes), None, False
+        for i in range(0, len(pedazos), 3):
+            for frase, pausa_ in partir_texto(pedazos[i]):
+                if re.search(r"\w", frase):
+                    partes.append((voz, frase, pausa_))
+                    emociones.append(emocion)
+                    pausado = False
+            if i + 1 >= len(pedazos):
+                break
+            marca, risa = (pedazos[i + 1] or "").lower(), pedazos[i + 2]
+            if marca.startswith("pausa"):
+                if partes:
+                    partes[-1] = (*partes[-1][:2], min(10.0, float(marca[5:].strip().replace(",", ".") or 1)))
+                    pausado = True
+                continue
+            if len(partes) > nuevas and not pausado:
+                partes[-1] = (*partes[-1][:2], 0.15)
+            if risa or marca in MARCAS_SONIDO:
+                partes.append((voz, (risa or f"[{marca}]").strip(), 0.15))
+                emociones.append(marca or "risa")
+                pausado = False
+            else:
+                emocion = marca
+        if len(partes) > nuevas and not pausado:
             partes[-1] = (*partes[-1][:2], pausa_linea)
     return partes
 
 
 # -------------------------------------------------------------------- lectura natural
 
-_PAUSA = re.compile(r"\[\s*pausa\s*([\d.,]*)\s*\]", re.IGNORECASE)
+MARCAS_EMOCION = ("normal", "alegre", "emocionado", "triste", "enojado", "serio", "susurro")
+MARCAS_SONIDO = ("risa", "suspiro")
+_MARCA = re.compile(
+    r"(?:\[\s*(pausa\s*[\d.,]*|" + "|".join(MARCAS_EMOCION + MARCAS_SONIDO) + r")\s*\]"
+    r"|\b((?:ja|je|ji|ha){2,}|ja(?:[ ,]+ja)+)\b[!.…]*)", re.IGNORECASE)
+_CORCHETES = re.compile(r"\[\s*(pausa\s*[\d.,]*|" + "|".join(MARCAS_EMOCION + MARCAS_SONIDO) + r")\s*\]", re.IGNORECASE)
 _ABREVIATURAS = {"etc.": "etcétera", "sr.": "señor", "sra.": "señora", "srta.": "señorita", "dr.": "doctor",
                  "dra.": "doctora", "p. ej.": "por ejemplo", "ud.": "usted", "uds.": "ustedes"}
 
@@ -304,12 +325,13 @@ def limpiar(texto, voces_guardadas=(), espanol=True):
         antes, dos_puntos, resto = linea.partition(":")
         if dos_puntos and nombre_archivo(antes) in conocidas:
             prefijo, linea = antes.strip() + ": ", resto
-        pedazos = _PAUSA.split(linea)
+        pedazos = _CORCHETES.split(linea)
         limpia = ""
         for i in range(0, len(pedazos), 2):
             limpia += " " + _limpiar_frase(pedazos[i], espanol)
             if i + 1 < len(pedazos):
-                limpia += f" [pausa {pedazos[i + 1] or 1}]"
+                marca = pedazos[i + 1].lower().strip()
+                limpia += f" [pausa {marca[5:].strip() or 1}]" if marca.startswith("pausa") else f" [{marca}]"
         limpia = limpia.strip()
         lineas.append(prefijo + limpia if re.search(r"\w", limpia) else "")
     return re.sub(r"\n{3,}", "\n\n", "\n".join(lineas)).strip()
@@ -363,7 +385,7 @@ def mensajes_editor(texto, estilo):
         f"Ordénalo como {ESTILOS[estilo][4]}. "
         "Reglas estrictas: NO cambies, agregues, quites ni reordenes palabras; solo puedes ajustar la puntuación "
         "y los saltos de línea. Pon signos de interrogación y exclamación donde el sentido lo pida, "
-        "para que se lea con intención. Conserva tal cual las marcas como [pausa 1] y los nombres seguidos de dos puntos "
+        "para que se lea con intención. Conserva tal cual las marcas entre corchetes (como [pausa 1] o [triste]), las risas y los nombres seguidos de dos puntos "
         "al inicio de una línea. Quita emojis y símbolos. Responde SOLO con el texto ordenado."
     )
     return [{"role": "system", "content": sistema}, {"role": "user", "content": texto}]
@@ -376,7 +398,7 @@ def _palabras(texto):
 
 def mismas_palabras(original, nuevo, voces_guardadas=()):
     """La IA solo puede acomodar el texto: si cambió palabras, pausas o voces, no se usa."""
-    if len(_PAUSA.findall(original)) != len(_PAUSA.findall(nuevo)):
+    if [m.lower() for m in _CORCHETES.findall(original)] != [m.lower() for m in _CORCHETES.findall(nuevo)]:
         return False
     conocidas = {nombre_archivo(v) for v in voces_guardadas}
 
@@ -406,6 +428,20 @@ def parecido(esperado, oido, codigo=None):
 
 
 # -------------------------------------------------------------------- audio
+
+def trozos(muestras, frecuencia, maximo=25, ventana=8.0):
+    """Parte una grabación larga por donde hay más silencio, sin perder nada."""
+    partes, inicio = [], 0
+    tope, margen, paso = int(maximo * frecuencia), int(ventana * frecuencia), max(1, int(0.1 * frecuencia))
+    while len(muestras) - inicio > tope:
+        desde = inicio + max(paso, tope - margen)
+        cortes = range(desde, inicio + tope - paso, paso)
+        corte = min(cortes, key=lambda i: float(np.mean(muestras[i:i + paso] ** 2))) + paso // 2
+        partes.append(muestras[inicio:corte])
+        inicio = corte
+    partes.append(muestras[inicio:])
+    return partes
+
 
 def recortar_silencio(audio, frecuencia, margen=0.08):
     """Quita el silencio de las puntas de cada parte para que las pausas salgan parejas."""
@@ -531,13 +567,61 @@ class Voces:
         audio, texto = self.abrir(viejo)
         self.guardar(nuevo, audio, texto)
         if nombre_archivo(nuevo) != nombre_archivo(viejo):
+            if os.path.isdir(self._carpeta_extras(viejo)):
+                shutil.rmtree(self._carpeta_extras(nuevo), ignore_errors=True)
+                shutil.move(self._carpeta_extras(viejo), self._carpeta_extras(nuevo))
             self.borrar(viejo)
         return nuevo
 
+    # muestras por emoción, risas y suspiros de cada voz
+    def _carpeta_extras(self, nombre):
+        return os.path.join(os.path.dirname(self.carpeta), "emociones", nombre_archivo(nombre) or "_")
+
+    def guardar_extra(self, nombre, clave, audio, texto=""):
+        if clave not in MARCAS_EMOCION + MARCAS_SONIDO:
+            raise ValueError("Esa emoción no existe.")
+        carpeta = self._carpeta_extras(nombre)
+        os.makedirs(carpeta, exist_ok=True)
+        shutil.copy(audio, os.path.join(carpeta, clave + ".wav"))
+        with open(os.path.join(carpeta, clave + ".json"), "w", encoding="utf-8") as f:
+            json.dump({"texto": (texto or "").strip()}, f, ensure_ascii=False)
+
+    def extra(self, nombre, clave):
+        """(audio, texto) de una emoción o sonido guardado, o None."""
+        base = os.path.join(self._carpeta_extras(nombre), str(clave))
+        if not nombre or not os.path.exists(base + ".wav"):
+            return None
+        with open(base + ".json", encoding="utf-8") as f:
+            return base + ".wav", json.load(f)["texto"]
+
+    def extras(self, nombre):
+        return [c for c in MARCAS_EMOCION + MARCAS_SONIDO if self.extra(nombre, c)]
+
+    def borrar_extra(self, nombre, clave):
+        for extension in (".wav", ".json"):
+            ruta = os.path.join(self._carpeta_extras(nombre), str(clave) + extension)
+            if os.path.exists(ruta):
+                os.remove(ruta)
+
     def borrar(self, nombre):
+        shutil.rmtree(self._carpeta_extras(nombre), ignore_errors=True)
         for ruta in self._rutas(nombre):
             if os.path.exists(ruta):
                 os.remove(ruta)
+
+
+def gpu_grande():
+    """¿Hay memoria de sobra para el editor grande y tenerlo siempre listo?"""
+    try:
+        import torch
+
+        return torch.cuda.is_available() and torch.cuda.get_device_properties(0).total_memory >= 20e9
+    except Exception:
+        return False
+
+
+def editor_elegido():
+    return EDITOR_GRANDE if gpu_grande() else EDITOR
 
 
 def bajar_modelos():
@@ -547,7 +631,7 @@ def bajar_modelos():
     from huggingface_hub import snapshot_download
 
     lista = [(n, r, v) for n, (r, v) in MODELOS_VOZ.items()]
-    lista += [("Transcriptor", OIDO, None), ("Editor de texto", *EDITOR)]
+    lista += [("Transcriptor", OIDO, None), ("Editor de texto", *editor_elegido())]
     inicio = time.time()
     for i, (nombre, repo, version) in enumerate(lista, 1):
         print(f"[{i}/{len(lista)}] {nombre}", flush=True)

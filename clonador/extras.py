@@ -3,6 +3,8 @@ import hashlib
 import json
 import os
 import re
+import shutil
+import subprocess
 import tempfile
 import time
 import wave
@@ -10,7 +12,7 @@ import zipfile
 
 import numpy as np
 
-from logica import _ffmpeg, _niveles, duracion, nombre_archivo, tiene_ruido
+from logica import _CORCHETES, _ffmpeg, _niveles, duracion, nombre_archivo, tiene_ruido
 
 PLANTILLAS = {
     "Saludo para mi canal": "¡Hola a todos! Bienvenidos a mi canal. Hoy les traigo algo que les va a encantar. "
@@ -51,7 +53,7 @@ _EXTENSIONES = (".wav", ".mp3", ".srt", ".mp4", ".ogg", ".m4a")
 
 def estimar(texto, velocidad=1.0):
     """(palabras, segundos aproximados) para saber cuánto va a durar antes de generar."""
-    palabras = len(re.findall(r"\w+", re.sub(r"\[\s*pausa[^\]]*\]", " ", texto or "", flags=re.IGNORECASE)))
+    palabras = len(re.findall(r"\w+", _CORCHETES.sub(" ", texto or "")))
     return palabras, palabras / (2.5 * max(0.5, velocidad))
 
 
@@ -59,7 +61,34 @@ def contador(texto, velocidad=1.0):
     palabras, segundos = estimar(texto, velocidad)
     if not palabras:
         return "Escribe algo y aquí verás cuánto va a durar."
-    return f"📝 {palabras} palabras · ⏱️ unos {int(segundos // 60)}:{int(segundos % 60):02d} de audio"
+    return f"{palabras} palabras · unos {int(segundos // 60)}:{int(segundos % 60):02d} de audio"
+
+
+def medir_volumen(wav):
+    """(volumen medio, pico) en dB, como los mide una plataforma de audiolibros."""
+    datos = subprocess.run(["ffmpeg", "-loglevel", "error", "-i", wav, "-f", "f32le", "-ac", "1", "-"],
+                           capture_output=True, check=True).stdout
+    muestras = np.frombuffer(datos, np.float32)
+    if not len(muestras):
+        return -120.0, -120.0
+    medio = float(np.sqrt(np.mean(muestras.astype(np.float64) ** 2)))
+    pico = float(np.max(np.abs(muestras)))
+    return 20 * np.log10(max(medio, 1e-6)), 20 * np.log10(max(pico, 1e-6))
+
+
+def ajustar_audiolibro(wav, mp3):
+    """Medidas de audiolibro: volumen medio entre -23 y -18 dB, picos bajo -3 dB, 44,1 kHz mono."""
+    temporal = wav + ".acx.wav"
+    ganancia = -20.0 - medir_volumen(wav)[0]
+    for _ in range(3):  # el limitador baja un poco el volumen: se corrige
+        _ffmpeg(["-i", wav, "-af", f"volume={ganancia:.2f}dB,alimiter=limit=0.66:level=false",
+                 "-ar", "44100", "-ac", "1", "-c:a", "pcm_s16le", temporal])
+        medio = medir_volumen(temporal)[0]
+        if -21.0 <= medio <= -19.0:
+            break
+        ganancia += -20.0 - medio
+    os.replace(temporal, wav)
+    _ffmpeg(["-i", wav, "-b:a", "192k", "-metadata", "comment=Voz generada con IA", mp3])
 
 
 def aplicar_efecto(wav, mp3, efecto):
@@ -110,7 +139,7 @@ def calidad_muestra(ruta):
 
 def informe_calidad(ruta):
     estrellas, consejos = calidad_muestra(ruta)
-    texto = f"**Calidad de tu grabación:** {'⭐' * estrellas}{'☆' * (5 - estrellas)}"
+    texto = f"**Calidad de tu grabación:** {'★' * estrellas}{'☆' * (5 - estrellas)}"
     return texto + ("\n" + "\n".join(f"- {c}" for c in consejos) if consejos else " · ¡Excelente muestra!")
 
 
@@ -128,8 +157,12 @@ class Biblioteca:
         with open(self._ficha(ficha["id"]), "w", encoding="utf-8") as f:
             json.dump(ficha, f, ensure_ascii=False)
 
+    @staticmethod
+    def id_de(base):
+        return hashlib.sha1(base.encode()).hexdigest()[:16]
+
     def guardar(self, base, **datos):
-        id = hashlib.sha1(base.encode()).hexdigest()[:16]
+        id = self.id_de(base)
         previa = self.abrir(id) or {}
         ficha = {**datos, "id": id, "base": base, "fecha": time.time(), "favorito": previa.get("favorito", False)}
         self._escribir(ficha)
@@ -154,7 +187,7 @@ class Biblioteca:
 
     @staticmethod
     def titulo(ficha):
-        estrella = "⭐ " if ficha["favorito"] else ""
+        estrella = "★ " if ficha["favorito"] else ""
         dia = time.strftime("%d/%m %H:%M", time.localtime(ficha["fecha"]))
         return f"{estrella}{dia} · {ficha.get('voz', '')} · {os.path.basename(ficha['base'])[:40]}"
 
@@ -169,9 +202,41 @@ class Biblioteca:
             self._escribir(ficha)
         return ficha
 
+    def _copias(self, id):
+        return os.path.join(os.path.dirname(self.carpeta), "copias", re.sub(r"[^0-9a-f]", "", id or "") or "_")
+
+    def copias(self, id):
+        carpeta = self._copias(id)
+        return sorted(os.listdir(carpeta)) if os.path.isdir(carpeta) else []
+
+    def copiar(self, id, maximo=5):
+        """Guarda cómo está el audio ahora, por si el cambio sale mal."""
+        ficha = self.abrir(id)
+        if not ficha or not self.archivos(ficha):
+            return False
+        destino = os.path.join(self._copias(id), f"{time.time_ns()}")
+        os.makedirs(destino)
+        for ruta in self.archivos(ficha):
+            shutil.copy(ruta, destino)
+        for vieja in self.copias(id)[:-maximo]:
+            shutil.rmtree(os.path.join(self._copias(id), vieja), ignore_errors=True)
+        return True
+
+    def restaurar(self, id):
+        """Devuelve la última copia a su lugar."""
+        ficha, hay = self.abrir(id), self.copias(id)
+        if not ficha or not hay:
+            raise ValueError("Ese audio no tiene una versión anterior.")
+        origen = os.path.join(self._copias(id), hay[-1])
+        for archivo in os.listdir(origen):
+            shutil.copy(os.path.join(origen, archivo), os.path.dirname(ficha["base"]))
+        shutil.rmtree(origen)
+        return ficha
+
     def borrar(self, id):
         ficha = self.abrir(id)
         if ficha:
+            shutil.rmtree(self._copias(id), ignore_errors=True)
             for ruta in self.archivos(ficha):
                 os.remove(ruta)
             os.remove(self._ficha(id))
@@ -188,16 +253,22 @@ def exportar_voces(voces, destino):
             z.write(audio, nombre_archivo(nombre) + ".wav")
             z.writestr(nombre_archivo(nombre) + ".json", json.dumps({"nombre": nombre, "texto": texto},
                                                                     ensure_ascii=False))
+            for clave in voces.extras(nombre):
+                audio, texto = voces.extra(nombre, clave)
+                entrada = f"{nombre_archivo(nombre)}__{clave}"
+                z.write(audio, entrada + ".wav")
+                z.writestr(entrada + ".json", json.dumps({"texto": texto}, ensure_ascii=False))
     return destino
 
 
 def importar_voces(voces, ruta):
     """Lee un zip de «exportar». No sobrescribe: si el nombre ya existe, le pone un número."""
-    cuantas = 0
+    cuantas, nombres = 0, {}
     try:
         with zipfile.ZipFile(ruta) as z:
             tamanos = {i.filename: i.file_size for i in z.infolist()}
-            for entrada, tamano in tamanos.items():
+            # primero las voces y después sus emociones («voz__alegre»)
+            for entrada, tamano in sorted(tamanos.items(), key=lambda e: "__" in e[0]):
                 # solo archivos sueltos y pequeños: nada de rutas ni archivos gigantes
                 if not entrada.endswith(".json") or "/" in entrada or "\\" in entrada or tamano > 100_000:
                     continue
@@ -205,6 +276,15 @@ def importar_voces(voces, ruta):
                 if not 0 < tamanos.get(audio, 0) <= 20_000_000:
                     continue
                 datos = json.loads(z.read(entrada).decode("utf-8"))
+                de, _, clave = entrada[:-5].partition("__")
+                if clave:
+                    if de in nombres:
+                        temporal = os.path.join(tempfile.mkdtemp(), "voz.wav")
+                        with open(temporal, "wb") as f:
+                            f.write(z.read(audio))
+                        duracion(temporal)
+                        voces.guardar_extra(nombres[de], clave, temporal, str(datos.get("texto", ""))[:2000])
+                    continue
                 nombre = str(datos.get("nombre", "")).strip()[:60]
                 if not nombre_archivo(nombre):
                     continue
@@ -218,6 +298,7 @@ def importar_voces(voces, ruta):
                     f.write(z.read(audio))
                 duracion(temporal)  # si no es un WAV de verdad, falla aquí
                 voces.guardar(elegido, temporal, str(datos.get("texto", ""))[:2000])
+                nombres[de] = elegido
                 cuantas += 1
     except (zipfile.BadZipFile, OSError, EOFError, wave.Error, AttributeError, UnicodeDecodeError, ValueError):
         raise ValueError("Ese archivo no es un respaldo de voces válido.")

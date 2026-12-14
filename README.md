@@ -14,11 +14,11 @@ Dos notebooks para Colab con GPU (probado el código de la lógica con modelos s
 
 ## AP Voces (clonador de voz)
 
-Cuaderno aparte: [clonar_voz.ipynb](https://colab.research.google.com/github/ap9871888-alt/estudio-videos-colab/blob/main/notebooks/clonar_voz.ipynb). Subes o grabas 7 a 15 segundos de voz y genera audio con esa voz, con [Qwen3-TTS](https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-Base) (Apache 2.0) y el motor acelerado [faster-qwen3-tts](https://github.com/andimarafioti/faster-qwen3-tts) (MIT). Funciona con T4; con L4 es más rápido.
+Cuaderno aparte: [clonar_voz.ipynb](https://colab.research.google.com/github/ap9871888-alt/estudio-videos-colab/blob/main/notebooks/clonar_voz.ipynb). Subes o grabas 7 a 15 segundos de voz y genera audio con esa voz, con [Qwen3-TTS](https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-Base) (Apache 2.0) y el motor acelerado [faster-qwen3-tts](https://github.com/andimarafioti/faster-qwen3-tts) (MIT). Funciona con T4; con L4 es más rápido y usa un editor más grande ([Qwen3 4B](https://huggingface.co/Qwen/Qwen3-4B), Apache 2.0).
 
-- **Crear**: voz nueva, guardada o varias; plantillas de texto, duración estimada, idioma y estilo automáticos (con un editor de texto con IA, [Qwen3 1.7B](https://huggingface.co/Qwen/Qwen3-1.7B), Apache 2.0), efectos, nota de voz para WhatsApp, música de fondo, subtítulos, video vertical, cuadrado u horizontal, y repetir solo la frase que salió mal.
-- **Biblioteca**: buscar, escuchar, marcar favoritos, reutilizar el texto y borrar.
-- **Voces**: calificar la grabación, renombrar, respaldar e importar.
+- **Crear**: voz nueva, guardada, conversación o el mismo texto con hasta 5 voces; tres niveles de calidad (el máximo prueba 3 tomas por frase y se queda con la que mejor dice el texto y más se parece a la voz); emoción por frase elegida por la IA entre tus propias muestras, con tu risa y tu suspiro reales, e instrucción de emoción al modelo cuando no hay muestra (experimental); prueba a ciegas entre dos tomas; volumen para redes y pódcast o para audiolibro; plantillas de texto, duración estimada, idioma y estilo automáticos (con un editor de texto con IA, [Qwen3 1.7B](https://huggingface.co/Qwen/Qwen3-1.7B), Apache 2.0), efectos, nota de voz para WhatsApp, música de fondo, subtítulos, video vertical, cuadrado u horizontal, y oír cada frase en cuanto está lista, repetir solo la frase que salió mal, mejora automática de las frases flojas y deshacer.
+- **Biblioteca**: buscar, escuchar, marcar favoritos, reutilizar el texto, recuperar la versión anterior y borrar.
+- **Voces**: calificar la grabación, grabar emociones y risas, renombrar, respaldar e importar.
 - **Herramientas**: audio o video a texto y subtítulos, limpiar ruido, unir y convertir.
 - **Ayuda**: código QR para abrirlo en el celular.
 
@@ -57,3 +57,10 @@ La coherencia visual no es perfecta: la cara puede variar un poco. Con las voces
 python3 pruebas/probar_estudio.py
 python3 pruebas/crear_notebooks.py
 ```
+
+## Actor y Entrenar (experimentales, dentro de la misma web)
+
+- **Actor:** tú dices la frase y sale con una de tus voces guardadas, con tu intención. Usa [Chatterbox](https://github.com/resemble-ai/chatterbox) (MIT).
+- **Entrenar:** ajusta Qwen3-TTS con tus grabaciones usando el script oficial y compara con la clonación normal. Necesita L4 o A100.
+
+Cada uno se instala en su propio entorno la primera vez. Se probaron con las bibliotecas reales sobre modelos reducidos en CPU; no en una GPU con los modelos completos.

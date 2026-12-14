@@ -13,7 +13,11 @@ INTRO = """# 🎙️ AP Voces
 
 **Más velocidad:** con **L4** el audio sale bastante antes que con T4.
 
-**En la app** (secciones Crear, Biblioteca, Voces, Herramientas y Ayuda): sube o graba 7 a 15 segundos de voz, elige **Voz nueva** (graba y guárdala), **Mis voces** o **Varias voces**, pega el texto y pulsa **Generar audio**. El estilo, el idioma, la limpieza y el orden del texto son automáticos.
+**En la app** (secciones Crear, Biblioteca, Voces, Actor, Entrenar, Herramientas y Ayuda): sube o graba 7 a 15 segundos de voz, elige **Voz nueva** (graba y guárdala), **Mis voces**, **Conversación** o **Hasta 5 voces**, pega el texto, elige la calidad y pulsa **Generar audio**. El estilo, el idioma, la emoción y el orden del texto son automáticos.
+
+**Para que sienta lo que dice:** en la sección **Voces** graba cómo suenas alegre, triste o riéndote. La IA usa cada muestra donde toca; si no grabaste esa emoción, se la pide al modelo (experimental).
+
+**Actor:** dices la frase como quieres y sale con una de tus voces guardadas. **Entrenar:** ajusta el modelo con tus grabaciones (pide L4 o A100). Las dos son experimentales y la primera vez instalan lo suyo desde la propia web.
 
 Usa solo tu voz o la de alguien que te haya dado permiso. No la uses para hacerte pasar por otra persona.
 
@@ -43,7 +47,7 @@ if GUARDAR_EN_DRIVE:
     os.environ["CARPETA_VOCES"] = "/content/drive/MyDrive/clonador_voz"
     os.environ["CARPETA_DRIVE"] = "/content/drive/MyDrive\""""
 
-DESCARGAR = """#@title 4. Bajar los modelos al disco (unos 13 GB, una vez por entorno)
+DESCARGAR = """#@title 4. Bajar los modelos al disco (13 GB; unos 18 con L4 o A100, que usan una IA más grande)
 !cd /content/clonador && python logica.py"""
 
 LANZAR = """#@title 5. Abrir el clonador (deja esta celda corriendo)
@@ -67,7 +71,8 @@ def code(t, form=True):
 
 
 celdas = [md(INTRO), code(INSTALAR), code(OPCIONES), md("**3. Código** (no hace falta tocarlo)")]
-for nombre in ("logica.py", "extras.py", "app.py"):
+for nombre in ("logica.py", "extras.py", "emocion.py", "iconos.py", "talleres.py", "motor_actor.py", "preparar.py",
+               "ajustar.py", "probar.py", "app.py"):
     with open(os.path.join(RAIZ, "clonador", nombre), encoding="utf-8") as f:
         fuente = f.read()
     ast.parse(fuente)
