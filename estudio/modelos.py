@@ -2,9 +2,12 @@
 import shutil
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 
+# el ligero pesa menos de la mitad; el otro escribe mejores historias
+GUIONISTAS = {"Ligero (rápido)": "Qwen/Qwen3-1.7B", "Mejor historia": "Qwen/Qwen3-4B"}
 REPOS = {
-    "guion": "Qwen/Qwen3-4B",
+    "guion": GUIONISTAS["Ligero (rápido)"],
     "imagen": "black-forest-labs/FLUX.2-klein-4B",
     # LTX ya comprimido a 4 bits (unos 31 GB en vez de 95). Se fija la versión exacta.
     "video": "OzzyGT/LTX-2.3-Distilled-bnb-nf4",
@@ -24,22 +27,61 @@ EXCLUIR = ["flux-2-klein-4b.safetensors"]  # copia en un solo archivo que no se 
 NECESARIOS = ["guion", "imagen", "video"]  # la música solo se baja si la pides
 
 
+# si falta RAM se sueltan en este orden; el animador es el que más cuesta volver a cargar
+ORDEN_SOLTAR = ["musica", "imagen", "guion", "video"]
+MARGEN_RAM = 6e9
+
+
+def que_soltar(cargados, pesos, disponible, necesario):
+    """Los modelos mínimos que hay que quitar de la RAM para que quepa el siguiente."""
+    soltar = []
+    for clave in ORDEN_SOLTAR:
+        if disponible >= necesario:
+            break
+        if clave in cargados:
+            soltar.append(clave)
+            disponible += pesos.get(clave, 0)
+    return soltar
+
+
+TIEMPOS = []  # [(qué, segundos)], para ver en la web cuánto tardó cada cosa
+
+
+def anotar(nombre, segundos):
+    TIEMPOS.append((nombre, segundos))
+    print(f"[tiempo] {nombre}: {segundos:.0f} s", flush=True)
+
+
 def bajar(clave):
     from huggingface_hub import snapshot_download
 
     snapshot_download(REPOS[clave], revision=REVISIONES.get(clave), allow_patterns=PATRONES, ignore_patterns=EXCLUIR)
 
 
-if __name__ == "__main__":
-    libre = shutil.disk_usage("/").free / 1e9
-    print(f"Disco libre: {libre:.0f} GB", flush=True)
-    inicio = time.time()
-    for n, clave in enumerate(NECESARIOS, 1):
+def bajar_todos(avisar=lambda listos, total: None):
+    """Baja a la vez los modelos necesarios. Devuelve los errores que hubo."""
+    inicio, listos, errores = time.time(), [], []
+    avisar(0, len(NECESARIOS))
+
+    def uno(clave):
         antes = time.time()
-        print(f"\n[{n}/{len(NECESARIOS)}] {NOMBRES[clave]}", flush=True)
         try:
             bajar(clave)
-        except Exception as e:
-            sys.exit(f"No se pudo bajar {NOMBRES[clave]}: {e}")
-        print(f"    listo en {time.time() - antes:.0f} s", flush=True)
-    print(f"\nModelos en el disco. Total: {(time.time() - inicio) / 60:.1f} minutos", flush=True)
+        except Exception as error:
+            errores.append(f"{NOMBRES[clave]}: {error}")
+            return
+        anotar(f"descarga de {NOMBRES[clave]}", time.time() - antes)
+        listos.append(clave)
+        avisar(len(listos), len(NECESARIOS))
+
+    print(f"Disco libre: {shutil.disk_usage('/').free / 1e9:.0f} GB", flush=True)
+    with ThreadPoolExecutor(len(NECESARIOS)) as hilos:
+        list(hilos.map(uno, NECESARIOS))
+    anotar("descarga de todos los modelos", time.time() - inicio)
+    return errores
+
+
+if __name__ == "__main__":
+    fallos = bajar_todos()
+    if fallos:
+        sys.exit("No se pudo bajar: " + "; ".join(fallos))

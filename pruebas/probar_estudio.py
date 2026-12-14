@@ -179,5 +179,69 @@ try:
     assert cambios == ["escribir", "imagen", "animar"], cambios
     assert all(e["video"] for e in otra.datos["episodios"]) and len(otra.datos["episodios"]) == 3
     print("producción por etapas: OK")
+
+    # porcentaje: solo avanza, no cuenta dos veces lo anidado, aprende los tiempos y escribe el informe
+    import time
+    from avance import Avance
+    a = Avance()
+    a.recordar_en(os.path.join(raiz, "tiempos.json"))
+    a.empezar("prueba", {"animar": 2, "unir": 1})
+    vistos = [a.porcentaje()]
+    assert a.faltan() is None  # la primera vez no hay nada medido
+    with a.paso("animar"):
+        with a.paso("carga_video"):  # no estaba en el plan
+            time.sleep(0.2)
+        vistos.append(a.porcentaje())
+        a.parte(0.5)
+        vistos.append(a.porcentaje())
+        a.detalle("guardar el mp4", 1)
+    a.planear("animar", 4)  # el guion trajo más escenas: el porcentaje no baja
+    vistos.append(a.porcentaje())
+    with a.paso("unir"):
+        pass
+    vistos.append(a.porcentaje())
+    assert vistos == sorted(vistos) and 0 < vistos[-1] < 100, vistos
+    assert a.hechos["animar"][1] < 0.1 <= a.hechos["carga_video"][1]
+    informe = a.terminar("terminado", "L4", [("descarga", 3)])
+    assert a.porcentaje() == 100 and "Lo más lento: cargar el animador" in informe and "guardar el mp4" in informe
+    b = Avance()
+    b.recordar_en(os.path.join(raiz, "tiempos.json"))
+    b.empezar("otra", {"animar": 1})
+    assert b.faltan() is not None
+    with b.paso("animar"):
+        pass
+    assert "error: algo" in b.terminar("error: algo")
+    print("porcentaje e informe: OK")
+
+    # memoria: solo se suelta lo necesario y el animador es lo último
+    from modelos import que_soltar
+    pesos = {"guion": 4, "imagen": 16, "video": 31}
+    assert que_soltar(["guion", "imagen"], pesos, 29, 37) == ["imagen"]
+    assert que_soltar(["video", "guion"], pesos, 14, 10) == []
+    assert que_soltar(["video", "imagen", "guion"], pesos, 2, 22) == ["imagen", "guion"]
+    assert que_soltar(["video"], pesos, 2, 22) == ["video"]
+    print("memoria: OK")
+
+    # las descripciones de las escenas se preparan una sola vez, antes de animar la primera
+    from serie import Serie, producir_episodio
+    pedidos = []
+
+    class ConTextos(MotorFalso):
+        def preparar_textos(self, prompts):
+            pedidos.append(list(prompts))
+
+        def animar(self, prompt, *resto):
+            assert pedidos and prompt in pedidos[-1]
+            return super().animar(prompt, *resto)
+
+    s = Serie(raiz, "textos")
+    s.poner_guion(1, {"titulo": "t", "escenas": [
+        {"accion": "corre", "camara": "plano", "personajes": [], "dialogo": "", "hablante": "", "segundos": 2,
+         "continuar": False} for _ in range(2)]})
+    producir_episodio(s, ConTextos(), 1, lambda *a: None)
+    assert len(pedidos) == 1 and len(pedidos[0]) == 2
+    producir_episodio(s, ConTextos(), 1, lambda *a: None)  # ya está animado: no pide nada
+    assert len(pedidos) == 1
+    print("textos por adelantado: OK")
 finally:
     shutil.rmtree(raiz)

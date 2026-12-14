@@ -64,3 +64,7 @@ python3 pruebas/crear_notebooks.py
 - **Entrenar:** ajusta Qwen3-TTS con tus grabaciones usando el script oficial y compara con la clonación normal. Necesita L4 o A100.
 
 Cada uno se instala en su propio entorno la primera vez. Se probaron con las bibliotecas reales sobre modelos reducidos en CPU; no en una GPU con los modelos completos.
+
+## Estudio en una sola celda
+
+`notebooks/estudio_series.ipynb` tiene una sola celda: baja este repositorio, instala y abre la web. Los modelos se descargan a la vez mientras la web ya está abierta, y la pestaña Actividad muestra cuánto tardó cada cosa. No se ha medido todavía en una GPU real.

@@ -13,7 +13,7 @@ import torch
 from diffusers import AceStepPipeline
 from diffusers import BitsAndBytesConfig as DiffusersBnb
 from diffusers import Flux2KleinPipeline, LTX2ImageToVideoPipeline, LTX2VideoTransformer3DModel
-from diffusers.pipelines.ltx2.utils import DEFAULT_NEGATIVE_PROMPT, DISTILLED_SIGMA_VALUES
+from diffusers.pipelines.ltx2.utils import DISTILLED_SIGMA_VALUES
 from diffusers.utils import encode_video
 from huggingface_hub import HfApi
 from huggingface_hub.constants import HF_HUB_CACHE
@@ -21,7 +21,9 @@ from PIL import Image, ImageOps
 from transformers import AutoModelForCausalLM, AutoTokenizer, Gemma3ForConditionalGeneration
 from transformers import BitsAndBytesConfig as TransformersBnb
 
-from modelos import EXCLUIR, NOMBRES, PATRONES, REPOS, REVISIONES, bajar
+from avance import avance
+from modelos import (EXCLUIR, GUIONISTAS, MARGEN_RAM, NOMBRES, PATRONES, REPOS, REVISIONES, anotar, bajar,
+                     que_soltar)
 from serie import FPS
 from voz import hablar
 
@@ -42,16 +44,35 @@ class Motor:
     def __init__(self, avisar):
         self.avisar = avisar  # avisar(fase, porcentaje, detalle)
         self.cargados = {}
+        self.pesos = {}   # bytes que ocupa cada modelo cargado
+        self.textos = {}  # descripciones de escena ya preparadas
         self.cancelar = False
 
     def liberar(self):
         self.cargados.clear()
+        self.textos.clear()
         gc.collect()
         torch.cuda.empty_cache()
 
+    def _carpeta(self, clave):
+        return os.path.join(HF_HUB_CACHE, "models--" + REPOS[clave].replace("/", "--"))
+
+    def _hacer_sitio(self, clave):
+        """Deja en la RAM todo lo que quepa: volver a cargar un modelo cuesta minutos."""
+        necesario = _bytes_en_disco(self._carpeta(clave)) + MARGEN_RAM
+        fuera = que_soltar(self.cargados, self.pesos, psutil.virtual_memory().available, necesario)
+        for otro in fuera:
+            print(f"Sin RAM para todo: se suelta {NOMBRES[otro]}", flush=True)
+            del self.cargados[otro]
+        if "video" in fuera:
+            self.textos.clear()
+        if fuera:
+            gc.collect()
+            torch.cuda.empty_cache()
+
     def _descargar(self, clave):
         repo = REPOS[clave]
-        carpeta = os.path.join(HF_HUB_CACHE, "models--" + repo.replace("/", "--"))
+        carpeta = self._carpeta(clave)
         total = 0
         try:
             info = HfApi().model_info(repo, revision=REVISIONES.get(clave), files_metadata=True)
@@ -67,6 +88,7 @@ class Motor:
             while not fin.wait(1):
                 hecho = _bytes_en_disco(carpeta)
                 pct = min(99, 100 * hecho / total) if total else 0
+                avance.parte(pct / 100)
                 self.avisar(f"Descargando {NOMBRES[clave]}", pct, f"{hecho / 1e9:.1f} de {total / 1e9:.0f} GB")
 
         hilo = threading.Thread(target=vigilar, daemon=True)
@@ -79,16 +101,27 @@ class Motor:
 
     def _obtener(self, clave):
         if clave not in self.cargados:
-            if self.cargados and psutil.virtual_memory().available < 35e9:
-                self.liberar()
             inicio = time.time()
-            self._descargar(clave)
+            with avance.paso("descarga"):
+                self._descargar(clave)
             descargado = time.time()
+            self._hacer_sitio(clave)
+            self.pesos[clave] = _bytes_en_disco(self._carpeta(clave))
             self.avisar(f"Cargando {NOMBRES[clave]}", 0, "Puede tardar unos minutos")
-            self.cargados[clave] = getattr(self, "_cargar_" + clave)()
-            print(f"[tiempo] {NOMBRES[clave]}: descarga {descargado - inicio:.0f} s, "
-                  f"carga {time.time() - descargado:.0f} s", flush=True)
+            with avance.paso("carga_" + clave):
+                self.cargados[clave] = getattr(self, "_cargar_" + clave)()
+            if descargado - inicio > 2:
+                anotar(f"espera de la descarga de {NOMBRES[clave]}", descargado - inicio)
+            anotar(f"carga de {NOMBRES[clave]}", time.time() - descargado)
         return self.cargados[clave]
+
+    def guionista(self, cual):
+        """Cambia de guionista; el anterior se suelta."""
+        repo = GUIONISTAS.get(cual, REPOS["guion"])
+        if repo != REPOS["guion"]:
+            REPOS["guion"] = repo
+            self.cargados.pop("guion", None)
+            gc.collect()
 
     def _cargar_guion(self):
         repo = REPOS["guion"]
@@ -185,21 +218,51 @@ class Motor:
             generator=torch.Generator("cpu").manual_seed(semilla),
         ).images[0].save(destino)
 
+    def preparar_textos(self, prompts):
+        """Convierte de una vez las descripciones de todas las escenas.
+
+        Así el lector de texto (8 GB) sube a la GPU una sola vez y no antes de cada escena.
+        """
+        pipe = self._obtener("video")
+        self.textos = {p: v for p, v in self.textos.items() if p in prompts}
+        faltan = [p for p in dict.fromkeys(prompts) if p not in self.textos]
+        try:
+            with torch.no_grad():
+                for i, prompt in enumerate(faltan):
+                    if self.cancelar:
+                        break
+                    self.avisar("Preparando los textos de las escenas", 100 * i / len(faltan))
+                    emb, mascara, _, _ = pipe.encode_prompt(prompt, do_classifier_free_guidance=False)
+                    self.textos[prompt] = (emb.cpu(), mascara.cpu())
+                    avance.parte((i + 1) / len(faltan))
+        except Exception as error:
+            # solo es un atajo: sin él, cada escena lee su texto como siempre
+            print(f"No se pudieron preparar los textos por adelantado: {error}", flush=True)
+        finally:
+            pipe.maybe_free_model_hooks()
+
     def animar(self, prompt, inicio, tamano, segundos, semilla, clip, ultimo, progreso):
         pipe = self._obtener("video")
         ancho, alto = tamano
         pasos = len(DISTILLED_SIGMA_VALUES)
+        marcas = [time.time()]
+        torch.cuda.reset_peak_memory_stats()
 
         def paso_hecho(p, paso, _t, datos):
+            marcas.append(time.time())
             progreso((paso + 1) / (pasos + 1))
             if self.cancelar:
                 p._interrupt = True
             return datos
 
+        if prompt in self.textos:
+            emb, mascara = self.textos[prompt]
+            texto = dict(prompt_embeds=emb.to("cuda"), prompt_attention_mask=mascara.to("cuda"))
+        else:
+            texto = dict(prompt=prompt)
         video, audio = pipe(
             image=ImageOps.fit(Image.open(inicio).convert("RGB"), (ancho, alto)),
-            prompt=prompt,
-            negative_prompt=DEFAULT_NEGATIVE_PROMPT,
+            **texto,
             width=ancho,
             height=alto,
             num_frames=segundos * FPS + 1,
@@ -221,9 +284,16 @@ class Motor:
         )
         if self.cancelar:
             return False
+        generado = time.time()
+        if len(marcas) > 1:
+            avance.detalle("preparar el texto y la imagen, y primer paso", marcas[1] - marcas[0])
+            avance.detalle("resto de pasos de difusión", marcas[-1] - marcas[1])
+            avance.detalle("convertir a imágenes y sonido", generado - marcas[-1])
+        avance.usar_memoria(torch.cuda.max_memory_allocated() / 1e9)
         encode_video(
             video[0], fps=FPS, output_path=clip, audio=audio[0].float().cpu(),
             audio_sample_rate=pipe.vocoder.config.output_sampling_rate,
         )
         Image.fromarray((video[0][-1] * 255).round().astype("uint8")).save(ultimo)
+        avance.detalle("guardar el mp4", time.time() - generado)
         return True

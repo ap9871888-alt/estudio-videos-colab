@@ -6,9 +6,11 @@ import os
 import re
 import subprocess
 import time
-import time
 import unicodedata
 import wave
+
+from avance import avance
+from modelos import anotar
 
 FPS = 24
 FORMATOS = {
@@ -262,7 +264,8 @@ def escribir_episodio(serie, motor, numero, idea, cuantas):
     error = None
     for _ in range(3):
         try:
-            return serie.poner_guion(numero, leer_json(motor.escribir(mensajes)))
+            with avance.paso("guion"):
+                return serie.poner_guion(numero, leer_json(motor.escribir(mensajes)))
         except (ValueError, TypeError, KeyError) as e:
             error = e
     raise ValueError(f"No salió un guion válido: {error}")
@@ -288,7 +291,8 @@ def inventar_proyecto(motor, idea):
     error = None
     for _ in range(3):
         try:
-            p = leer_json(motor.escribir(mensajes_proyecto(idea)))
+            with avance.paso("proyecto"):
+                p = leer_json(motor.escribir(mensajes_proyecto(idea)))
             personajes = [
                 x for x in p["personajes"]
                 if slug(str(x.get("nombre", ""))) and str(x.get("descripcion", "")).strip()
@@ -331,7 +335,8 @@ def dibujar_personajes(serie, motor, avisar, cancelado=lambda: False):
         destino = serie.ruta("personajes", f"{slug(p['nombre'])}.png")
         prompt = (f"{serie.datos['estilo']}. Character reference of {p['nombre']}: {p['descripcion']}. "
                   "Full body, front view, neutral pose, plain light background.")
-        motor.imagen(prompt, [], (1024, 1024), serie.datos["semilla"] + i, destino)
+        with avance.paso("personaje"):
+            motor.imagen(prompt, [], (1024, 1024), serie.datos["semilla"] + i, destino)
         p["imagen"] = destino
         serie.guardar()
 
@@ -385,15 +390,22 @@ def crear_cuadros(serie, motor, numero, avisar):
         refs = [p["imagen"] for p in reparto_de(serie, escena) if p.get("imagen")]
         destino = serie.ruta(f"ep{int(numero):02d}", f"escena{i + 1:02d}.png")
         semilla = serie.datos["semilla"] + int(numero) * 100 + i + 1000 * escena.get("intento", 0)
-        motor.imagen(prompt_cuadro(serie, escena), refs, serie.tamano, semilla, destino)
+        with avance.paso("cuadro"):
+            motor.imagen(prompt_cuadro(serie, escena), refs, serie.tamano, semilla, destino)
         escena["cuadro"] = destino
         serie.guardar()
 
 
-def producir_episodio(serie, motor, numero, avisar, cancelado=lambda: False):
+def producir_episodio(serie, motor, numero, avisar, cancelado=lambda: False, listo=lambda clip: None):
     crear_cuadros(serie, motor, numero, avisar)
     ep = serie.episodio(numero)
     total = len(ep["escenas"])
+    pendientes = [prompt_video(serie, e) for e in ep["escenas"]
+                  if not (e.get("clip") and os.path.exists(e["clip"]))]
+    preparar = getattr(motor, "preparar_textos", None)
+    if pendientes and preparar and not cancelado():
+        with avance.paso("textos"):
+            preparar(pendientes)
     for i, escena in enumerate(ep["escenas"]):
         if cancelado():
             return None
@@ -410,37 +422,43 @@ def producir_episodio(serie, motor, numero, avisar, cancelado=lambda: False):
         clip = serie.ruta(f"ep{int(numero):02d}", f"escena{i + 1:02d}.mp4")
         ultimo = serie.ruta(f"ep{int(numero):02d}", f"escena{i + 1:02d}_fin.png")
         semilla = serie.datos["semilla"] + int(numero) * 100 + i + 1000 * escena.get("intento", 0)
-        terminado = motor.animar(
-            prompt_video(serie, escena), inicio, serie.tamano, dura, semilla, clip, ultimo,
-            lambda parte, i=i: avisar(f"Animando escena {i + 1} de {total}", 100 * (i + parte) / total),
-        )
+        with avance.paso("animar"):
+            terminado = motor.animar(
+                prompt_video(serie, escena), inicio, serie.tamano, dura, semilla, clip, ultimo,
+                lambda parte, i=i: (avance.parte(parte),
+                                    avisar(f"Animando escena {i + 1} de {total}", 100 * (i + parte) / total)),
+            )
         if not terminado:
             return None
         escena.update(clip=clip, ultimo=ultimo, segundos_reales=dura)
         serie.guardar()
+        listo(clip_con_voz(serie, motor, numero, i))  # para verla sin esperar al final
     avisar("Uniendo las escenas", 99)
     srt = serie.ruta(f"ep{int(numero):02d}", "episodio.srt")
     hay_texto = escribir_subtitulos(ep, srt)
-    clips = []
-    for i, escena in enumerate(ep["escenas"]):
-        voz = voz_de_escena(serie, motor, numero, i)
-        if voz:
-            mezclado = serie.ruta(f"ep{int(numero):02d}", f"escena{i + 1:02d}_voz.mp4")
-            mezclar_voz(escena["clip"], voz, serie.datos.get("vol_ambiente", 0.2), mezclado)
-            clips.append(mezclado)
-        else:
-            clips.append(escena["clip"])
+    clips = [clip_con_voz(serie, motor, numero, i) for i in range(total)]
     musica = serie.datos.get("musica")
-    ep["video"] = unir(
-        clips, serie.ruta(f"ep{int(numero):02d}", "episodio.mp4"), serie.tamano,
-        srt if hay_texto and serie.datos.get("subtitulos") else None,
-        musica if musica and os.path.exists(musica) else None, serie.datos.get("vol_musica", 0.15),
-    )
+    with avance.paso("unir"):
+        ep["video"] = unir(
+            clips, serie.ruta(f"ep{int(numero):02d}", "episodio.mp4"), serie.tamano,
+            srt if hay_texto and serie.datos.get("subtitulos") else None,
+            musica if musica and os.path.exists(musica) else None, serie.datos.get("vol_musica", 0.15),
+        )
     serie.guardar()
     return ep["video"]
 
 
 # -------------------------------------------------------------------- sonido
+
+def clip_con_voz(serie, motor, numero, indice):
+    """El video de la escena con su diálogo encima, si lo tiene."""
+    escena = serie.episodio(numero)["escenas"][indice]
+    voz = voz_de_escena(serie, motor, numero, indice)
+    if not voz:
+        return escena["clip"]
+    mezclado = serie.ruta(f"ep{int(numero):02d}", f"escena{indice + 1:02d}_voz.mp4")
+    mezclar_voz(escena["clip"], voz, serie.datos.get("vol_ambiente", 0.2), mezclado)
+    return mezclado
 
 def voz_de_escena(serie, motor, numero, indice):
     """Genera (o reutiliza) el diálogo hablado de una escena. None si no hace falta."""
@@ -451,7 +469,8 @@ def voz_de_escena(serie, motor, numero, indice):
     huella = hashlib.sha1(f"{voz}|{escena['dialogo']}".encode()).hexdigest()[:10]
     destino = serie.ruta(f"ep{int(numero):02d}", f"voz{indice + 1:02d}_{huella}.wav")
     if not os.path.exists(destino):
-        motor.voz(escena["dialogo"], voz, destino)
+        with avance.paso("voz"):
+            motor.voz(escena["dialogo"], voz, destino)
     return destino
 
 
@@ -547,7 +566,8 @@ def unir_temporada(serie):
     return unir(videos, serie.ruta("temporada.mp4"), serie.tamano)
 
 
-def producir_temporada(serie, motor, cuantos, idea, escenas, avisar, cancelado=lambda: False):
+def producir_temporada(serie, motor, cuantos, idea, escenas, avisar, cancelado=lambda: False,
+                       listo=lambda clip: None):
     """Produce varios episodios por etapas: todos los guiones, todos los dibujos y al final todo el video.
 
     Así cada modelo se carga una sola vez, en lugar de turnarse en cada episodio.
@@ -556,7 +576,7 @@ def producir_temporada(serie, motor, cuantos, idea, escenas, avisar, cancelado=l
     reloj = [time.time()]
 
     def etapa_lista(nombre):
-        print(f"[tiempo] etapa {nombre}: {time.time() - reloj[0]:.0f} s", flush=True)
+        anotar(f"etapa {nombre}", time.time() - reloj[0])
         reloj[0] = time.time()
 
     def contexto(prefijo):
@@ -570,6 +590,13 @@ def producir_temporada(serie, motor, cuantos, idea, escenas, avisar, cancelado=l
         escribir_episodio(serie, motor, numero, idea, escenas)
         numeros.append(numero)
     etapa_lista("guiones")
+    # ya se sabe cuántas escenas hay: el porcentaje se calcula con el número real
+    por_hacer = [e for n in numeros for e in serie.episodio(n)["escenas"]]
+    avance.planear("guion", len(numeros))
+    avance.planear("animar", sum(1 for e in por_hacer if not e.get("clip")))
+    avance.planear("cuadro", sum(1 for e in por_hacer if not e.get("cuadro") and not e["continuar"]))
+    avance.planear("unir", len(numeros))
+    avance.planear("personaje", sum(1 for p in serie.datos["personajes"] if not p.get("imagen")))
 
     dibujar_personajes(serie, motor, contexto("Etapa 2 de 3, dibujos"), cancelado)
     for numero in numeros:
@@ -582,7 +609,7 @@ def producir_temporada(serie, motor, cuantos, idea, escenas, avisar, cancelado=l
         if cancelado():
             break
         prefijo = f"Etapa 3 de 3, video {k + 1} de {len(numeros)}"
-        if not producir_episodio(serie, motor, numero, contexto(prefijo), cancelado):
+        if not producir_episodio(serie, motor, numero, contexto(prefijo), cancelado, listo):
             break
         etapa_lista(f"video {numero}")
     return unir_temporada(serie) if any(e.get("video") for e in serie.datos["episodios"]) else None
