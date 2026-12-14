@@ -25,7 +25,7 @@ INSTALAR = """#@title 1. Instalar (2-4 minutos)
 import torch
 assert torch.cuda.is_available(), "No hay GPU. Ve a Entorno de ejecución → Cambiar tipo y elige T4, L4 o A100."
 !apt-get -qq install -y sox > /dev/null
-%pip install -q -U "faster-qwen3-tts==0.5.4" "gradio>=5.11" "num2words>=0.5.14"
+%pip install -q -U "faster-qwen3-tts==0.5.4" "transformers==5.15.1" "gradio>=5.11" "num2words>=0.5.14"
 !mkdir -p /content/clonador"""
 
 OPCIONES = """#@title 2. Opciones
