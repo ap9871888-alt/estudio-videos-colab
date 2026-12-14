@@ -12,6 +12,7 @@ import wave
 import numpy as np
 
 MAX_REFERENCIA = 20  # segundos; muestras más largas pueden trabar el modelo
+IDEAL_REFERENCIA = 15  # si sobra, se corta en una pausa antes de este punto
 CARPETA_POR_DEFECTO = "clonador_voz/audios"
 # modelo de voz: (repositorio, versión exacta)
 MODELOS_VOZ = {
@@ -93,14 +94,54 @@ def duracion(ruta):
         return w.getnframes() / w.getframerate()
 
 
+def _niveles(senal, ventana):
+    """Volumen (dB) de cada trocito de la señal."""
+    n = len(senal) // ventana
+    if not n:
+        return np.full(1, -120.0)
+    trozos = senal[: n * ventana].reshape(n, ventana)
+    return 20 * np.log10(np.sqrt((trozos ** 2).mean(axis=1)) + 1e-6)
+
+
+def tiene_ruido(origen):
+    """¿Hay un zumbido o soplido constante detrás de la voz?"""
+    r = subprocess.run(["ffmpeg", "-loglevel", "error", "-t", "60", "-i", origen, "-vn", "-f", "s16le", "-ac", "1",
+                        "-ar", "8000", "-"], capture_output=True)
+    if r.returncode or len(r.stdout) < 16000:
+        return False
+    niveles = _niveles(np.frombuffer(r.stdout[: len(r.stdout) // 2 * 2], np.int16) / 32768.0, 400)
+    fondo, voz = np.percentile(niveles, 10), np.percentile(niveles, 90)
+    return bool(-55 < fondo < -28 and voz - fondo < 35)
+
+
+def _cortar_en_pausa(ruta):
+    """Deja la muestra en unos 9 a 15 s, sin partir una palabra."""
+    with wave.open(ruta, "rb") as w:
+        parametros, datos = w.getparams(), w.readframes(w.getnframes())
+    senal = np.frombuffer(datos, np.int16) / 32768.0
+    frecuencia = parametros.framerate
+    ventana = frecuencia // 5
+    desde, hasta = 9 * frecuencia, IDEAL_REFERENCIA * frecuencia
+    if len(senal) <= hasta:
+        return
+    corte = desde + int(np.argmin(_niveles(senal[desde:hasta], ventana))) * ventana + ventana // 2
+    with wave.open(ruta, "wb") as w:
+        w.setparams(parametros)
+        w.writeframes(datos[: corte * parametros.sampwidth])
+
+
 def preparar_referencia(origen, destino, desde=0, limpiar=False):
-    """Muestra en mono, sin silencios en las puntas, pareja y corta. Sirve audio o video."""
+    """Muestra en mono, sin silencios en las puntas, pareja y corta. Sirve audio o video.
+
+    El ruido de fondo se quita solo si se detecta (o si se pide con «limpiar»).
+    """
     recorte = "silenceremove=start_periods=1:start_threshold=-45dB:start_silence=0.1"
-    ruido = "highpass=f=70,afftdn=nr=14:nf=-35," if limpiar else ""
+    ruido = "highpass=f=70,afftdn=nr=14:nf=-35," if limpiar or tiene_ruido(origen) else ""
     filtro = f"{ruido}{recorte},areverse,{recorte},areverse,loudnorm=I=-20:TP=-2"
     salto = ["-ss", str(float(desde))] if desde and float(desde) > 0 else []
     _ffmpeg([*salto, "-i", origen, "-vn", "-af", filtro, "-t", str(MAX_REFERENCIA), "-ac", "1", "-ar", "24000",
              "-c:a", "pcm_s16le", destino])
+    _cortar_en_pausa(destino)
     segundos = duracion(destino)
     if segundos < 3:
         raise ValueError("La muestra es muy corta. Usa al menos 3 segundos de voz; lo ideal son 7 a 15.")
@@ -269,6 +310,28 @@ def limpiar(texto, voces_guardadas=(), espanol=True):
         limpia = limpia.strip()
         lineas.append(prefijo + limpia if re.search(r"\w", limpia) else "")
     return re.sub(r"\n{3,}", "\n\n", "\n".join(lineas)).strip()
+
+
+_COMUNES = {
+    "Español": "el la los las que de y en un una es por con para no se lo su al del yo tú mi como pero más muy",
+    "Inglés": "the and of to is in you that it he was for on are with as his they at be this have from not but",
+    "Portugués": "o a os as que de e em um uma é não com para você eu meu mais muito mas dos das na no",
+    "Francés": "le la les des est et en un une que qui dans pour ne pas je tu il elle nous vous avec sur mais",
+    "Alemán": "der die das und ist nicht ein eine ich du er sie es wir mit auf für den dem zu von auch aber",
+    "Italiano": "il lo gli che di e un una è non per con sono io tu lui lei noi ma più molto della del nel",
+}
+
+
+def detectar_idioma(texto):
+    """Idioma del texto. Ante la duda, español."""
+    for idioma, patron in (("Japonés", r"[\u3040-\u30ff]"), ("Coreano", r"[\uac00-\ud7af]"),
+                           ("Chino", r"[\u4e00-\u9fff]"), ("Ruso", r"[\u0400-\u04ff]")):
+        if re.search(patron, texto or ""):
+            return idioma
+    palabras = re.findall(r"[^\W\d_]+", (texto or "").lower())
+    puntos = {idioma: sum(p in set(comunes.split()) for p in palabras) for idioma, comunes in _COMUNES.items()}
+    mejor = max(puntos, key=puntos.get)
+    return mejor if puntos[mejor] > puntos["Español"] + 1 else "Español"
 
 
 def quitar_comas(frase):

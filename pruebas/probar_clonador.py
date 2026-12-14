@@ -70,8 +70,8 @@ salida = generar(versiones=2)
 assert sorted(os.listdir(destino)) == [f"intro_v{v}.{e}" for v in (1, 2) for e in ("mp3", "srt", "wav")]
 assert [c[2] for c in llamadas] == [10007, 10008, 11007, 11008] and llamadas[0][1] == "Spanish"
 assert salida[0]["value"].startswith(app.TEMP) and salida[1]["visible"] and len(salida[3]) == 5
-assert abs(logica.duracion(os.path.join(destino, "intro_v1.wav")) - 2.45) < 0.05
-assert "00:00:01,450 --> 00:00:02,450" in open(os.path.join(destino, "intro_v1.srt"), encoding="utf-8").read()
+assert abs(logica.duracion(os.path.join(destino, "intro_v1.wav")) - 2.45 / 0.96) < 0.05
+assert "00:00:01,510 --> 00:00:02,552" in open(os.path.join(destino, "intro_v1.srt"), encoding="utf-8").read()
 generar()
 generar()
 assert os.path.exists(os.path.join(destino, "intro.wav")) and os.path.exists(os.path.join(destino, "intro_2.wav"))
@@ -142,6 +142,20 @@ assert [p for _, _, p in logica.guion("uno\ndos\n\ntres", [], 0.75, 1.5)] == [0.
 assert [p for _, _, p in logica.guion("uno [pausa 3]\ndos", [], 0.5)] == [3.0, 0.5]
 assert logica.mismas_palabras("hola mundo cruel", "Hola, mundo.\nCruel.")
 assert not logica.mismas_palabras("hola mundo cruel", "Hola, querido mundo maravilloso.")
+assert logica.detectar_idioma("Hola a todos, este es mi canal de cocina") == "Español"
+assert logica.detectar_idioma("This is the story of my life and it was good") == "Inglés"
+assert logica.detectar_idioma("Hoje eu vou falar com você sobre o meu canal, não é muito") == "Portugués"
+assert logica.detectar_idioma("Привет мир") == "Ruso" and logica.detectar_idioma("Ok") == "Español"
+# muestra automática: limpia solo si hay ruido y recorta las largas en una pausa
+def sonido(nombre, fuente, *filtros):
+    ruta = os.path.join(carpeta, nombre)
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", fuente, *filtros, ruta], check=True)
+    return ruta
+con_soplido = sonido("soplido.wav", "aevalsrc=0.3*sin(2*PI*220*t)*gt(mod(t\\,2)\\,0.7)+0.06*(random(0)-0.5):d=12")
+assert logica.tiene_ruido(con_soplido) and not logica.tiene_ruido(tono)
+larga = sonido("larga.wav", "aevalsrc=0.3*sin(2*PI*220*t)*not(between(t\\,12\\,12.6)):d=30")
+assert 12 <= logica.preparar_referencia(larga, os.path.join(carpeta, "cortada.wav")) <= 12.8
+print("automático: idioma, ruido y recorte: OK")
 print("limpieza y estilos: OK")
 
 # editor con IA: se usa si respeta las palabras; si no, se queda tu texto
@@ -157,7 +171,6 @@ app.modelos.editar = lambda msgs: "Hola, amigos.\nBienvenidos, todos."
 r = generar(t="hola amigos bienvenidos todos", estilo="Poema", con_ia=True, nombre="ia")
 assert [c[0] for c in llamadas] == ["Hola amigos.", "Bienvenidos todos."] and "estilo Poema" in r[5], llamadas
 assert "Hola, amigos." in open(os.path.join(destino, "ia.srt"), encoding="utf-8").read()
-assert app.ajustes_de_estilo("Meditación") == (0.85, 0.7)
 print("editor con IA: OK")
 
 for cambios in ({"permiso": False}, {"muestra_": None}, {"t": "  "}):

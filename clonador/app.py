@@ -12,8 +12,8 @@ import zipfile
 import gradio as gr
 import numpy as np
 
-from logica import (AUTOMATICO, CARPETA_POR_DEFECTO, CODIGOS, EDITOR, ESTILOS, MAX_REFERENCIA, MODELOS_VOZ, OIDO, Voces,
-                    carpeta_destino, detectar_estilo, dice_signos, guardar_audio, guardar_subtitulos, guion,
+from logica import (AUTOMATICO, CARPETA_POR_DEFECTO, CODIGOS, EDITOR, ESTILOS, MODELOS_VOZ, OIDO, Voces,
+                    carpeta_destino, detectar_estilo, detectar_idioma, dice_signos, guardar_audio, guardar_subtitulos, guion,
                     hacer_video, leer_numeros, limpiar, mensajes_editor, mismas_palabras, nombre_libre, parecido,
                     partir_texto, preparar_referencia, pronunciar, quitar_comas, recortar_silencio)
 
@@ -155,13 +155,11 @@ def nueva_muestra(archivo, desde=0, quitar_ruido=False):
     try:
         texto = modelos.transcribir(destino)
     except Exception as e:
-        return destino, "", f"Muestra lista ({segundos:.0f} s), pero no pude transcribirla: escribe tú lo que dice. ({e})"
-    aviso = f"Muestra lista: {segundos:.0f} s."
+        return destino, "", f"Muestra lista ({segundos:.0f} s), pero no pude transcribirla: escribe lo que dice en «Opciones avanzadas». ({e})"
+    aviso = f"✅ Muestra lista ({segundos:.0f} s). Ya puedes escribir tu texto."
     if segundos < 7:
-        aviso += " Con 7 a 15 s la copia suele salir mejor."
-    if segundos > MAX_REFERENCIA - 0.5:
-        aviso += f" Solo se usan {MAX_REFERENCIA} s; puedes elegir desde qué segundo."
-    return destino, texto, aviso + " Revisa que el texto diga exactamente lo mismo que el audio."
+        aviso += " Si puedes, usa una de 7 a 15 s: la copia sale mejor."
+    return destino, texto, aviso
 
 
 def leer_diccionario():
@@ -227,6 +225,8 @@ def preparar_texto(texto, estilo, idioma):
     tocar()
     if not (texto or "").strip():
         raise gr.Error("Escribe o sube un texto primero.")
+    if idioma == AUTOMATICO:
+        idioma = detectar_idioma(texto)
     nuevo, aviso = ordenar(texto, estilo, idioma == "Español")
     return nuevo, texto, aviso + " Puedes corregirlo antes de generar.", nuevo
 
@@ -244,12 +244,6 @@ def subir_texto(archivo):
                 return f.read()
         except UnicodeDecodeError:
             pass
-
-
-def ajustes_de_estilo(estilo):
-    if estilo not in ESTILOS:
-        return 1.0, 0.9
-    return ESTILOS[estilo][2], ESTILOS[estilo][3]
 
 
 def decir(modelo, frase, idioma, voz, semilla, expresividad, revisar, diccionario, sin_comas=False):
@@ -288,6 +282,8 @@ def generar(muestra, texto_muestra, texto, idioma, modelo, versiones, velocidad,
     if not permiso:
         raise gr.Error("Marca que la voz es tuya o que tienes permiso de la persona.")
     guardadas = voces.lista()
+    if idioma == AUTOMATICO:
+        idioma = detectar_idioma(texto)
     espanol = idioma == "Español"
     texto = limpiar(texto, guardadas, espanol)
     elegido_estilo = detectar_estilo(texto, guardadas) if estilo == AUTOMATICO else estilo
@@ -322,7 +318,9 @@ def generar(muestra, texto_muestra, texto, idioma, modelo, versiones, velocidad,
 
     versiones = int(versiones)
     semilla = int(semilla) if semilla not in (None, "") and int(semilla) >= 0 else secrets.randbelow(10**6)
-    velocidad = float(velocidad)
+    # cada estilo trae su ritmo y expresividad; los controles solo lo suben o lo bajan
+    velocidad = float(velocidad) * ESTILOS[elegido_estilo][2]
+    expresividad = min(1.2, max(0.5, ESTILOS[elegido_estilo][3] * float(expresividad) / 0.9))
     donde = carpeta_destino(BASE, carpeta)
     total = sum(len(g) for g in guiones) * versiones
     hechos, repetidas, segundos = 0, 0, 0.0
@@ -380,7 +378,7 @@ def generar(muestra, texto_muestra, texto, idioma, modelo, versiones, velocidad,
     modo = "copia completa" if any(t for _, t in reparto.values()) else "solo timbre"
     motor = " · motor normal (el acelerado falló, mira la celda de Colab)" if modelos.normal else ""
     mensaje = (f"**{len(resultados)} audio(s) guardados en `{os.path.relpath(donde, BASE)}`**\n\n"
-               f"{segundos:.0f} s de audio en {tardo:.0f} s · estilo {elegido_estilo} · {modo} · semilla {semilla}{motor}")
+               f"{segundos:.0f} s de audio en {tardo:.0f} s · {idioma.lower()} · estilo {elegido_estilo} · {modo} · semilla {semilla}{motor}")
     if aviso_ia:
         mensaje += "\n\n" + aviso_ia
     if repetidas:
@@ -406,7 +404,7 @@ def guardar_voz(nombre, muestra, texto_muestra, permiso):
     except ValueError as e:
         raise gr.Error(str(e))
     gr.Info(f"Voz «{nombre}» guardada")
-    return gr.update(choices=voces.lista(), value=nombre.strip())
+    return gr.update(choices=voces.lista(), value=nombre.strip(), visible=True)
 
 
 def elegir_voz(nombre):
@@ -420,76 +418,74 @@ def borrar_voz(nombre):
     if nombre:
         voces.borrar(nombre)
         gr.Info(f"Voz «{nombre}» borrada")
-    return gr.update(choices=voces.lista(), value=None)
+    return gr.update(choices=voces.lista(), value=None, visible=bool(voces.lista()))
 
 
 with gr.Blocks(title="Clonador de voz") as web:
-    gr.Markdown("# 🎙️ Clonador de voz\nSube una muestra, escribe lo que quieras y escúchalo con esa voz.")
+    gr.Markdown("# 🎙️ Clonador de voz\nSube tu voz, escribe el texto y pulsa **Generar**. Lo demás es automático.")
     muestra = gr.State(None)
     original, preparado = gr.State(""), gr.State("")
-    with gr.Row():
-        with gr.Column():
-            gr.Markdown("### 1. La voz")
-            guardadas = gr.Dropdown(voces.lista(), value=None, label="Voces guardadas")
-            subida = gr.Audio(sources=["upload", "microphone"], type="filepath",
-                              label="Sube o graba la muestra (7 a 15 s, una sola persona, sin música)")
-            texto_muestra = gr.Textbox(label="Lo que dice la muestra (corrígelo si hace falta)", lines=3)
-            estado = gr.Markdown()
-            with gr.Accordion("Ajustar la muestra (opcional)", open=False):
-                video_muestra = gr.File(label="Sacar la voz de un video (MP4, MOV…)", file_types=["video"], type="filepath")
-                desde = gr.Number(value=0, label="Empezar en el segundo")
-                quitar_ruido = gr.Checkbox(label="Quitar ruido de fondo")
-                b_rehacer = gr.Button("Volver a preparar la muestra")
-            with gr.Row():
-                nombre_voz = gr.Textbox(label="Nombre para guardar esta voz")
-                b_guardar = gr.Button("💾 Guardar voz")
-            b_borrar = gr.Button("🗑️ Borrar la voz elegida")
-        with gr.Column():
-            gr.Markdown("### 2. Lo que va a decir")
-            texto = gr.Textbox(label="Texto", lines=8, placeholder=(
-                "Escribe aquí. Los puntos y los párrafos marcan las pausas.\n"
-                "[pausa 1.5] deja un silencio.\n"
-                "Para un diálogo, empieza la línea con el nombre de una voz guardada:  Ana: ¿ya comiste?"))
-            archivo_texto = gr.File(label="O sube un archivo de texto (.txt)", file_types=[".txt", ".md"],
-                                    type="filepath")
-            estilo = gr.Radio([AUTOMATICO, *ESTILOS], value=AUTOMATICO, label="¿Cómo se lee?")
-            with gr.Row():
-                b_preparar = gr.Button("✨ Preparar texto con IA")
-                b_original = gr.Button("↩ Volver a mi texto")
-            con_ia = gr.Checkbox(value=True, label="Que la IA ordene el texto antes de leerlo (no cambia tus palabras)")
-            sin_comas = gr.Checkbox(value=True, label="Quitar las comas al leer (desmárcalo si suena muy corrido)")
-            with gr.Row():
-                nombre = gr.Textbox(label="Nombre del audio", placeholder="intro_video_tacos")
-                carpeta = gr.Textbox(value=CARPETA_POR_DEFECTO, label="Carpeta de tu Drive donde se guarda")
-            por_parrafos = gr.Checkbox(label="Cada línea es un audio aparte (para hacer muchos de una vez)")
-            with gr.Row():
-                idioma = gr.Dropdown(list(IDIOMAS), value="Español", label="Idioma")
-                modelo = gr.Radio(list(MODELOS_VOZ), value=next(iter(MODELOS_VOZ)), label="Modelo")
-            with gr.Row():
-                versiones = gr.Slider(1, 3, value=1, step=1, label="Versiones para elegir")
-                velocidad = gr.Slider(0.8, 1.25, value=1.0, step=0.05, label="Velocidad")
-                semilla = gr.Number(value=-1, precision=0, label="Semilla (-1 = distinta)")
-            with gr.Accordion("Calidad de la voz", open=False):
-                revisar = gr.Checkbox(value=True, label="Revisar que diga bien el texto y repetir lo que salga mal")
-                solo_timbre = gr.Checkbox(label="Copiar solo el timbre (si tu muestra tiene titubeos o muletillas)")
-                expresividad = gr.Slider(0.5, 1.2, value=0.9, step=0.05, label="Expresividad (bajo = más estable)")
-                diccionario = gr.Textbox(value=leer_diccionario(), lines=3, label="Cómo se pronuncia (una por línea)",
-                                         placeholder="Nike = Naiki\nWiFi = guaifai")
-            with gr.Accordion("Para publicar", open=False):
-                parejo = gr.Checkbox(value=True, label="Igualar el volumen (como en redes)")
-                musica = gr.Audio(type="filepath", label="Música de fondo (baja sola cuando hablas)")
-                vol_musica = gr.Slider(0.05, 0.6, value=0.15, step=0.05, label="Volumen de la música")
-                con_video = gr.Checkbox(label="Crear también un video vertical con ondas y subtítulos")
-                imagen = gr.Image(type="filepath", label="Imagen de fondo del video (opcional)")
-            permiso = gr.Checkbox(label="Esta voz es mía o tengo permiso de la persona para usarla")
-            b_generar = gr.Button("🔊 Generar audio", variant="primary")
-            info = gr.Markdown()
-            resultados = [gr.Audio(label=f"Audio {i + 1}", type="filepath", visible=i == 0) for i in range(3)]
-            descargas = gr.File(file_count="multiple", label="Descargar (MP3, subtítulos y video)")
-    anteriores = gr.File(file_count="multiple", label="Audios anteriores de esa carpeta")
-    with gr.Row():
+    guardadas = gr.Dropdown(voces.lista(), value=None, label="Usar una voz guardada", visible=bool(voces.lista()))
+    subida = gr.Audio(sources=["upload", "microphone"], type="filepath",
+                      label="1. Tu voz: sube o graba unos 10 segundos (una sola persona, sin música)")
+    estado = gr.Markdown()
+    texto = gr.Textbox(label="2. Lo que va a decir", lines=8,
+                       placeholder="Pega aquí tu poema, cuento, anuncio o lo que quieras.")
+    permiso = gr.Checkbox(label="Esta voz es mía o tengo permiso de la persona para usarla")
+    b_generar = gr.Button("🔊 Generar audio", variant="primary", size="lg")
+    info = gr.Markdown()
+    resultados = [gr.Audio(label=f"Audio {i + 1}", type="filepath", visible=i == 0) for i in range(3)]
+    descargas = gr.File(file_count="multiple", label="Descargar (MP3 y subtítulos)")
+
+    with gr.Accordion("Opciones avanzadas (no hace falta tocar nada)", open=False):
+        gr.Markdown("### Lectura")
+        estilo = gr.Radio([AUTOMATICO, *ESTILOS], value=AUTOMATICO, label="¿Cómo se lee?")
+        idioma = gr.Dropdown([AUTOMATICO, *IDIOMAS], value=AUTOMATICO, label="Idioma")
+        archivo_texto = gr.File(label="Cargar el texto desde un archivo (.txt)", file_types=[".txt", ".md"],
+                                type="filepath")
+        with gr.Row():
+            b_preparar = gr.Button("✨ Ver cómo queda el texto")
+            b_original = gr.Button("↩ Volver a mi texto")
+        con_ia = gr.Checkbox(value=True, label="Que la IA ordene el texto antes de leerlo (no cambia tus palabras)")
+        sin_comas = gr.Checkbox(value=True, label="Quitar las comas al leer (desmárcalo si suena muy corrido)")
+        with gr.Row():
+            velocidad = gr.Slider(0.8, 1.25, value=1.0, step=0.05, label="Velocidad (1 = la del estilo)")
+            versiones = gr.Slider(1, 3, value=1, step=1, label="Versiones para elegir")
+
+        gr.Markdown("### La muestra")
+        texto_muestra = gr.Textbox(label="Lo que dice la muestra (se escribe solo)", lines=3)
+        video_muestra = gr.File(label="Sacar la voz de un video (MP4, MOV…)", file_types=["video"], type="filepath")
+        desde = gr.Number(value=0, label="Empezar en el segundo")
+        quitar_ruido = gr.Checkbox(label="Forzar la limpieza de ruido (ya se hace sola si lo detecta)")
+        b_rehacer = gr.Button("Volver a preparar la muestra")
+        with gr.Row():
+            nombre_voz = gr.Textbox(label="Nombre para guardar esta voz")
+            b_guardar = gr.Button("💾 Guardar voz")
+        b_borrar = gr.Button("🗑️ Borrar la voz elegida")
+
+        gr.Markdown("### Calidad")
+        modelo = gr.Radio(list(MODELOS_VOZ), value=next(iter(MODELOS_VOZ)), label="Modelo")
+        revisar = gr.Checkbox(value=True, label="Revisar que diga bien el texto y repetir lo que salga mal")
+        solo_timbre = gr.Checkbox(label="Copiar solo el timbre (si tu muestra tiene titubeos o muletillas)")
+        with gr.Row():
+            expresividad = gr.Slider(0.5, 1.2, value=0.9, step=0.05, label="Expresividad (0.9 = la del estilo)")
+            semilla = gr.Number(value=-1, precision=0, label="Semilla (-1 = distinta)")
+        diccionario = gr.Textbox(value=leer_diccionario(), lines=3, label="Cómo se pronuncia (una por línea)",
+                                 placeholder="Nike = Naiki\nWiFi = guaifai")
+
+        gr.Markdown("### Guardado y publicación")
+        with gr.Row():
+            nombre = gr.Textbox(label="Nombre del audio (si lo dejas vacío, usa el inicio del texto)")
+            carpeta = gr.Textbox(value=CARPETA_POR_DEFECTO, label="Carpeta de tu Drive donde se guarda")
+        por_parrafos = gr.Checkbox(label="Cada línea es un audio aparte (para hacer muchos de una vez)")
+        parejo = gr.Checkbox(value=True, label="Igualar el volumen (como en redes)")
+        musica = gr.Audio(type="filepath", label="Música de fondo (baja sola cuando hablas)")
+        vol_musica = gr.Slider(0.05, 0.6, value=0.15, step=0.05, label="Volumen de la música")
+        con_video = gr.Checkbox(label="Crear también un video vertical con ondas y subtítulos")
+        imagen = gr.Image(type="filepath", label="Imagen de fondo del video (opcional)")
+        anteriores = gr.File(file_count="multiple", label="Audios anteriores de esa carpeta")
         b_ver = gr.Button("🔄 Ver los audios de la carpeta")
-        b_apagar = gr.Button("⏻ Apagar Colab (para no gastar unidades)", variant="stop")
+    b_apagar = gr.Button("⏻ Apagar Colab (para no gastar unidades)", variant="stop")
 
     salida_muestra = [muestra, texto_muestra, estado]
     subida.change(nueva_muestra, [subida, desde, quitar_ruido], salida_muestra)
@@ -504,7 +500,6 @@ with gr.Blocks(title="Clonador de voz") as web:
                               preparado], [*resultados, descargas, anteriores, info])
     b_ver.click(historial, carpeta, anteriores)
     archivo_texto.change(subir_texto, archivo_texto, texto)
-    estilo.change(ajustes_de_estilo, estilo, [velocidad, expresividad])
     b_preparar.click(preparar_texto, [texto, estilo, idioma], [texto, original, info, preparado])
     b_original.click(recuperar_texto, original, texto)
     b_apagar.click(pedir_apagado, None, info)

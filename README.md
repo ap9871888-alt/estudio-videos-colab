@@ -14,7 +14,7 @@ Dos notebooks para Colab con GPU (probado el código de la lógica con modelos s
 
 ## Clonador de voz
 
-Cuaderno aparte: [clonar_voz.ipynb](https://colab.research.google.com/github/ap9871888-alt/estudio-videos-colab/blob/main/notebooks/clonar_voz.ipynb). Subes o grabas 7 a 15 segundos de voz y genera audio con esa voz, con [Qwen3-TTS](https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-Base) (Apache 2.0) y el motor acelerado [faster-qwen3-tts](https://github.com/andimarafioti/faster-qwen3-tts) (MIT). Permite elegir carpeta y nombre, elegir cómo se lee (poema, narración, anuncio…) con un editor de texto con IA ([Qwen3 1.7B](https://huggingface.co/Qwen/Qwen3-1.7B), Apache 2.0), hacer muchos audios de una vez, diálogos entre voces guardadas, revisión automática de lo que dice, música de fondo, subtítulos y video vertical. Funciona con T4; con L4 es más rápido. Usa solo tu voz o una para la que tengas permiso.
+Cuaderno aparte: [clonar_voz.ipynb](https://colab.research.google.com/github/ap9871888-alt/estudio-videos-colab/blob/main/notebooks/clonar_voz.ipynb). Subes o grabas 7 a 15 segundos de voz y genera audio con esa voz, con [Qwen3-TTS](https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-Base) (Apache 2.0) y el motor acelerado [faster-qwen3-tts](https://github.com/andimarafioti/faster-qwen3-tts) (MIT). Permite elegir carpeta y nombre, detecta solo el idioma y cómo se lee (poema, narración, anuncio…) con un editor de texto con IA ([Qwen3 1.7B](https://huggingface.co/Qwen/Qwen3-1.7B), Apache 2.0), hacer muchos audios de una vez, diálogos entre voces guardadas, revisión automática de lo que dice, música de fondo, subtítulos y video vertical. Funciona con T4; con L4 es más rápido. Usa solo tu voz o una para la que tengas permiso.
 
 ## Uso rápido del estudio
 

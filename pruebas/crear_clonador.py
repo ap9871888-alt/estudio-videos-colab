@@ -13,7 +13,7 @@ INTRO = """# 🎙️ Clonador de voz
 
 **Más velocidad:** con **L4** el audio sale bastante antes que con T4.
 
-**En la web:** sube o graba 7 a 15 segundos de voz, revisa la transcripción, escribe o sube el texto, elige cómo se lee (poema, narración, anuncio…) y pulsa **Generar audio**.
+**En la web:** sube o graba 7 a 15 segundos de voz, escribe o pega el texto y pulsa **Generar audio**. El estilo, el idioma, la limpieza y el orden del texto son automáticos.
 
 Usa solo tu voz o la de alguien que te haya dado permiso. No la uses para hacerte pasar por otra persona.
 
