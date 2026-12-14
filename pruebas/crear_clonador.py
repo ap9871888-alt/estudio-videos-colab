@@ -5,7 +5,7 @@ import os
 
 RAIZ = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 
-INTRO = """# 🎙️ Clonador de voz
+INTRO = """# 🎙️ AP Voces
 
 1. **Entorno de ejecución → Cambiar tipo** → **GPU T4** basta (L4 o A100 van más rápido).
 2. **Entorno de ejecución → Ejecutar todas** y acepta el permiso de Google Drive.
@@ -13,7 +13,7 @@ INTRO = """# 🎙️ Clonador de voz
 
 **Más velocidad:** con **L4** el audio sale bastante antes que con T4.
 
-**En la web:** sube o graba 7 a 15 segundos de voz, escribe o pega el texto y pulsa **Generar audio**. El estilo, el idioma, la limpieza y el orden del texto son automáticos.
+**En la app** (secciones Crear, Biblioteca, Voces, Herramientas y Ayuda): sube o graba 7 a 15 segundos de voz, elige **Voz nueva** (graba y guárdala), **Mis voces** o **Varias voces**, pega el texto y pulsa **Generar audio**. El estilo, el idioma, la limpieza y el orden del texto son automáticos.
 
 Usa solo tu voz o la de alguien que te haya dado permiso. No la uses para hacerte pasar por otra persona.
 
@@ -25,7 +25,7 @@ INSTALAR = """#@title 1. Instalar (2-4 minutos)
 import torch
 assert torch.cuda.is_available(), "No hay GPU. Ve a Entorno de ejecución → Cambiar tipo y elige T4, L4 o A100."
 !apt-get -qq install -y sox > /dev/null
-%pip install -q -U "faster-qwen3-tts==0.5.4" "transformers==5.15.1" "gradio>=5.11" "num2words>=0.5.14"
+%pip install -q -U "faster-qwen3-tts==0.5.4" "transformers==5.15.1" "gradio>=6,<7" "num2words>=0.5.14" "qrcode[pil]"
 !mkdir -p /content/clonador"""
 
 OPCIONES = """#@title 2. Opciones
@@ -67,7 +67,7 @@ def code(t, form=True):
 
 
 celdas = [md(INTRO), code(INSTALAR), code(OPCIONES), md("**3. Código** (no hace falta tocarlo)")]
-for nombre in ("logica.py", "app.py"):
+for nombre in ("logica.py", "extras.py", "app.py"):
     with open(os.path.join(RAIZ, "clonador", nombre), encoding="utf-8") as f:
         fuente = f.read()
     ast.parse(fuente)

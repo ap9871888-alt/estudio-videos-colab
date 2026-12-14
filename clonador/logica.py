@@ -225,14 +225,15 @@ def pronunciar(texto, diccionario):
     return texto
 
 
-def guion(texto, voces_guardadas, pausa_linea=0.6, pausa_estrofa=None):
+def guion(texto, voces_guardadas, pausa_linea=0.6, pausa_estrofa=None, seguir=False):
     """Convierte el texto en partes (voz, frase, pausa).
 
     Una línea «Ana: hola» usa la voz guardada «Ana». «[pausa 1.5]» deja ese silencio.
-    Una línea en blanco separa estrofas o párrafos.
+    Una línea en blanco separa estrofas o párrafos. Con «seguir», una línea sin nombre
+    la dice la misma voz que la anterior.
     """
     conocidas = {nombre_archivo(v): v for v in voces_guardadas}
-    partes = []
+    partes, anterior = [], None
     for linea in (x.strip() for x in (texto or "").split("\n")):
         if not linea:
             if partes and pausa_estrofa:
@@ -242,6 +243,8 @@ def guion(texto, voces_guardadas, pausa_linea=0.6, pausa_estrofa=None):
         antes, dos_puntos, resto = linea.partition(":")
         if dos_puntos and nombre_archivo(antes) in conocidas:
             voz, linea = conocidas[nombre_archivo(antes)], resto
+        if seguir:
+            voz = anterior = voz or anterior
         pedazos = _PAUSA.split(linea)
         nuevas = len(partes)
         for i in range(0, len(pedazos), 2):
@@ -359,7 +362,8 @@ def mensajes_editor(texto, estilo):
         "Preparas textos para que una voz los lea en voz alta. "
         f"Ordénalo como {ESTILOS[estilo][4]}. "
         "Reglas estrictas: NO cambies, agregues, quites ni reordenes palabras; solo puedes ajustar la puntuación "
-        "y los saltos de línea. Conserva tal cual las marcas como [pausa 1] y los nombres seguidos de dos puntos "
+        "y los saltos de línea. Pon signos de interrogación y exclamación donde el sentido lo pida, "
+        "para que se lea con intención. Conserva tal cual las marcas como [pausa 1] y los nombres seguidos de dos puntos "
         "al inicio de una línea. Quita emojis y símbolos. Responde SOLO con el texto ordenado."
     )
     return [{"role": "system", "content": sistema}, {"role": "user", "content": texto}]
@@ -450,15 +454,17 @@ def guardar_audio(piezas, frecuencia, pausas, destino_sin_extension, velocidad=1
     return final, mp3
 
 
-def hacer_video(audio, subtitulos, destino, imagen=None):
-    """Video vertical para redes: fondo, ondas de la voz y subtítulos."""
+def hacer_video(audio, subtitulos, destino, imagen=None, tamano=(1080, 1920)):
+    """Video para redes: fondo, ondas de la voz y subtítulos."""
+    ancho, alto = tamano
     if imagen:
         fondo = ["-loop", "1", "-i", os.path.abspath(imagen)]
-        base = "[0:v]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,setsar=1[f]"
+        base = f"[0:v]scale={ancho}:{alto}:force_original_aspect_ratio=increase,crop={ancho}:{alto},setsar=1[f]"
     else:
-        fondo = ["-f", "lavfi", "-i", "color=c=0x14141c:s=1080x1920:r=30"]
+        fondo = ["-f", "lavfi", "-i", f"color=c=0x14141c:s={ancho}x{alto}:r=30"]
         base = "[0:v]null[f]"
-    ondas = f"{base};[1:a]showwaves=s=900x240:mode=cline:rate=30:colors=white[o];[f][o]overlay=90:860"
+    ondas = (f"{base};[1:a]showwaves=s={int(ancho * 0.84) // 2 * 2}x240:mode=cline:rate=30:colors=white[o];"
+             "[f][o]overlay=(W-w)/2:H*0.45")
     estilo = "FontSize=11,Outline=1,Alignment=2,MarginV=55"
 
     def correr(extra):
@@ -510,6 +516,23 @@ class Voces:
         ficha, wav = self._rutas(nombre)
         with open(ficha, encoding="utf-8") as f:
             return wav, json.load(f)["texto"]
+
+    def reciente(self):
+        """La última voz que se guardó, o None."""
+        return max(self.lista(), key=lambda n: os.path.getmtime(self._rutas(n)[0]), default=None)
+
+    def renombrar(self, viejo, nuevo):
+        nuevo = (nuevo or "").strip()
+        if not nombre_archivo(nuevo):
+            raise ValueError("Ponle un nombre a la voz.")
+        if nombre_archivo(nuevo) != nombre_archivo(viejo) and any(
+                nombre_archivo(v) == nombre_archivo(nuevo) for v in self.lista()):
+            raise ValueError("Ya tienes una voz con ese nombre.")
+        audio, texto = self.abrir(viejo)
+        self.guardar(nuevo, audio, texto)
+        if nombre_archivo(nuevo) != nombre_archivo(viejo):
+            self.borrar(viejo)
+        return nuevo
 
     def borrar(self, nombre):
         for ruta in self._rutas(nombre):

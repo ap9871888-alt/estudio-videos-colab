@@ -50,6 +50,16 @@ print("preparar muestra: OK")
 app.guardar_voz("Mi Voz Ñ", muestra, texto, True)
 assert app.voces.lista() == ["Mi Voz Ñ"]
 assert app.elegir_voz("Mi Voz Ñ")[1] == texto
+r = app.cambiar_modo(app.GUARDADA, None, (None, ""))
+assert r[1] == {"visible": True} and r[0] == {"visible": False} and r[4] == texto and "«Mi Voz Ñ»" in r[5], r
+r = app.cambiar_modo(app.NUEVA, "Mi Voz Ñ", (None, ""))
+assert r[3] is None and "graba o sube" in r[5]
+assert app.cambiar_modo(app.NUEVA, None, (muestra, "hola"))[3:5] == (muestra, "hola")
+assert app.cambiar_modo(app.VARIAS, "Mi Voz Ñ", (muestra, "hola"))[3] is None
+assert app.agregar_linea("Ana", "Leo: hola\n")[0] == "Leo: hola\nAna: " and app.agregar_linea("Ana", "")[0] == "Ana: "
+assert [v for v, _, _ in logica.guion("Ana: uno\ndos\nLeo: tres", ["Ana", "Leo"], seguir=True)] == ["Ana", "Ana", "Leo"]
+assert [v for v, _, _ in logica.guion("Ana: uno\ndos", ["Ana"])] == ["Ana", None]
+assert app.voces.reciente() == "Mi Voz Ñ"
 print("guardar voz: OK")
 
 # generar: nombre y carpeta elegidos, sin pisar lo anterior
@@ -182,3 +192,96 @@ for cambios in ({"permiso": False}, {"muestra_": None}, {"t": "  "}):
 app.borrar_voz("Mi Voz Ñ")
 assert app.voces.lista() == []
 print("validaciones y borrar: OK")
+
+
+# ---------------- AP Voces: biblioteca, frases, efectos, formatos, respaldo y herramientas
+import zipfile
+
+import extras
+
+assert extras.estimar("uno dos tres cuatro cinco [pausa 2]") == (5, 2.0)
+assert "0:02" in extras.contador("uno dos tres cuatro cinco") and "Escribe" in extras.contador("")
+app.guardar_voz("Ana", muestra, "hola soy ana", True)
+llamadas.clear()
+r = generar(t="Primera frase.\nSegunda frase.", nombre="app", carpeta="ap", efecto="Eco suave",
+            formatos=list(extras.FORMATOS), con_video=True, forma_video="Cuadrado (Instagram)")
+ap = os.path.join(carpeta, "ap")
+assert {"app.wav", "app.mp3", "app.srt", "app.ogg", "app.m4a", "app.mp4"} == set(os.listdir(ap)), os.listdir(ap)
+tam = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v", "-show_entries", "stream=width,height",
+                      "-of", "csv=p=0", os.path.join(ap, "app.mp4")], capture_output=True, text=True).stdout.strip()
+assert tam == "1080,1080", tam
+fichas = app.biblioteca.listar("primera frase")
+assert len(fichas) == 1 and fichas[0]["voz"] == "Voz nueva" and "Primera frase." in fichas[0]["texto"], fichas
+print("efectos, formatos, video y biblioteca: OK")
+
+antes = len(llamadas)
+opciones = app.frases_del_ultimo()[0]["choices"]
+assert [o[1] for o in opciones] == ["0:0", "0:1"], opciones
+rehecho = app.rehacer_frase("0:1")
+assert len(llamadas) == antes + 1 and llamadas[-1][0] == "Segunda frase." and "frase 2" in rehecho[-1], llamadas[-2:]
+assert len(app.biblioteca.listar("primera frase")) == 1
+print("repetir una frase: OK")
+
+id = fichas[0]["id"]
+assert app.biblioteca.favorito(id)["favorito"] and app.biblioteca.listar(solo_favoritos=True)[0]["id"] == id
+assert app.usar_texto(id)[0] == "Primera frase.\nSegunda frase."
+assert app.ver_audio(id)[0].endswith("app.mp3")
+app.borrar_audio(id, "", False)
+assert not os.listdir(ap) and app.biblioteca.abrir(id) is None
+assert app.biblioteca.abrir("../../etc") is None
+print("favoritos, reutilizar y borrar: OK")
+
+assert app.voces.renombrar("Ana", "Ana alegre") == "Ana alegre" and "Ana" not in app.voces.lista()
+app.guardar_voz("Leo", muestra, "hola soy leo", True)
+try:
+    app.voces.renombrar("Ana alegre", "Leo")
+    raise AssertionError("dejó dos voces con el mismo nombre")
+except ValueError:
+    pass
+paquete = app.respaldar_voces()
+otra = logica.Voces(tempfile.mkdtemp())
+assert extras.importar_voces(otra, paquete) == 2 and sorted(otra.lista()) == sorted(app.voces.lista())
+assert extras.importar_voces(otra, paquete) == 2 and len(otra.lista()) == 4  # no sobrescribe
+malo = os.path.join(carpeta, "malo.zip")
+with zipfile.ZipFile(malo, "w") as z:
+    z.writestr("../fuera.json", '{"nombre": "x"}')
+    z.writestr("../fuera.wav", "x")
+    z.writestr("roto.json", '{"nombre": "roto"}')
+    z.writestr("roto.wav", "no soy un audio")
+for ruta in (malo, __file__):
+    try:
+        extras.importar_voces(otra, ruta)
+        raise AssertionError("aceptó un respaldo malo")
+    except ValueError:
+        pass
+assert len(otra.lista()) == 4
+print("renombrar y respaldo de voces: OK")
+
+def segundos_de(ruta):
+    return float(subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", ruta],
+                                capture_output=True, text=True).stdout)
+
+
+app.modelos.detallar = lambda ruta: ("hola mundo", [{"timestamp": (0.0, 1.5), "text": " hola mundo"}])
+texto_t, archivos_t = app.a_texto(tono)
+assert texto_t == "hola mundo" and "00:00:01,500" in open(archivos_t[1], encoding="utf-8").read()
+assert segundos_de(app.limpiar_archivo(tono)) > 10
+assert abs(segundos_de(app.unir_archivos([corto, corto], 0.5)) - 2.5) < 0.15
+assert app.convertir_archivo(corto, next(iter(extras.FORMATOS))).endswith(".ogg")
+estrellas, consejos = extras.calidad_muestra(corto)
+assert estrellas < 5 and any("más" in c for c in consejos), (estrellas, consejos)
+assert "⭐" in extras.informe_calidad(tono)
+for nombre_p, plantilla_p in extras.PLANTILLAS.items():
+    assert logica.mismas_palabras(plantilla_p, logica.limpiar(plantilla_p)), nombre_p
+for filtro in extras.EFECTOS:
+    wav_p = os.path.join(carpeta, "efecto.wav")
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", corto, wav_p], check=True)
+    extras.aplicar_efecto(wav_p, wav_p[:-4] + ".mp3", filtro)
+print("herramientas y plantillas: OK")
+
+app.codigo_qr = lambda direccion: "imagen de " + direccion
+app.web.share_url = "https://abc.gradio.live"
+assert app.enlace_movil()[0] == "imagen de https://abc.gradio.live" and "abc.gradio.live" in app.enlace_movil()[1]
+app.web.share_url = None
+assert app.enlace_movil()[0] is None
+print("enlace para el celular: OK")

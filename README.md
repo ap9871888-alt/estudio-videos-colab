@@ -12,9 +12,17 @@ Dos notebooks para Colab con GPU (probado el código de la lógica con modelos s
 - Generador de videos: [![Abrir en Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/ap9871888-alt/estudio-videos-colab/blob/main/notebooks/generador_videos.ipynb)
 - Estudio de series: [![Abrir en Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/ap9871888-alt/estudio-videos-colab/blob/main/notebooks/estudio_series.ipynb)
 
-## Clonador de voz
+## AP Voces (clonador de voz)
 
-Cuaderno aparte: [clonar_voz.ipynb](https://colab.research.google.com/github/ap9871888-alt/estudio-videos-colab/blob/main/notebooks/clonar_voz.ipynb). Subes o grabas 7 a 15 segundos de voz y genera audio con esa voz, con [Qwen3-TTS](https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-Base) (Apache 2.0) y el motor acelerado [faster-qwen3-tts](https://github.com/andimarafioti/faster-qwen3-tts) (MIT). Permite elegir carpeta y nombre, detecta solo el idioma y cómo se lee (poema, narración, anuncio…) con un editor de texto con IA ([Qwen3 1.7B](https://huggingface.co/Qwen/Qwen3-1.7B), Apache 2.0), hacer muchos audios de una vez, diálogos entre voces guardadas, revisión automática de lo que dice, música de fondo, subtítulos y video vertical. Funciona con T4; con L4 es más rápido. Usa solo tu voz o una para la que tengas permiso.
+Cuaderno aparte: [clonar_voz.ipynb](https://colab.research.google.com/github/ap9871888-alt/estudio-videos-colab/blob/main/notebooks/clonar_voz.ipynb). Subes o grabas 7 a 15 segundos de voz y genera audio con esa voz, con [Qwen3-TTS](https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-Base) (Apache 2.0) y el motor acelerado [faster-qwen3-tts](https://github.com/andimarafioti/faster-qwen3-tts) (MIT). Funciona con T4; con L4 es más rápido.
+
+- **Crear**: voz nueva, guardada o varias; plantillas de texto, duración estimada, idioma y estilo automáticos (con un editor de texto con IA, [Qwen3 1.7B](https://huggingface.co/Qwen/Qwen3-1.7B), Apache 2.0), efectos, nota de voz para WhatsApp, música de fondo, subtítulos, video vertical, cuadrado u horizontal, y repetir solo la frase que salió mal.
+- **Biblioteca**: buscar, escuchar, marcar favoritos, reutilizar el texto y borrar.
+- **Voces**: calificar la grabación, renombrar, respaldar e importar.
+- **Herramientas**: audio o video a texto y subtítulos, limpiar ruido, unir y convertir.
+- **Ayuda**: código QR para abrirlo en el celular.
+
+Usa solo tu voz o una para la que tengas permiso.
 
 ## Uso rápido del estudio
 
