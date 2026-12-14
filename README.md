@@ -12,6 +12,10 @@ Dos notebooks para Colab con GPU (probado el código de la lógica con modelos s
 - Generador de videos: [![Abrir en Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/ap9871888-alt/estudio-videos-colab/blob/main/notebooks/generador_videos.ipynb)
 - Estudio de series: [![Abrir en Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/ap9871888-alt/estudio-videos-colab/blob/main/notebooks/estudio_series.ipynb)
 
+## Clonador de voz
+
+Cuaderno aparte: [clonar_voz.ipynb](https://colab.research.google.com/github/ap9871888-alt/estudio-videos-colab/blob/main/notebooks/clonar_voz.ipynb). Subes o grabas 10 a 20 segundos de voz y genera audio con esa voz, con [Qwen3-TTS](https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-Base) (Apache 2.0). Basta una GPU T4. Usa solo tu voz o una para la que tengas permiso.
+
 ## Uso rápido del estudio
 
 En la pestaña **Crear** escribe tu idea y pulsa **Generar video** o **Generar serie**. El estudio inventa la historia y los personajes, los dibuja, escribe el guion, anima y monta.
