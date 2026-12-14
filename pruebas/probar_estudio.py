@@ -243,5 +243,17 @@ try:
     producir_episodio(s, ConTextos(), 1, lambda *a: None)  # ya está animado: no pide nada
     assert len(pedidos) == 1
     print("textos por adelantado: OK")
+
+    # "continuar" solo vale en el mismo lugar y con los mismos personajes
+    from serie import validar_guion
+
+    def toma(lugar, personajes):
+        return {"lugar": lugar, "accion": "a", "personajes": personajes, "continuar": True}
+
+    escenas = validar_guion({"escenas": [
+        toma("bedroom", ["Leo"]), toma("Bedroom", ["Leo"]), toma("forest", ["Leo"]),
+        toma("forest", ["Leo", "Ana"]), toma("forest", ["Ana"])]})["escenas"]
+    assert [e["continuar"] for e in escenas] == [True, True, False, False, True]
+    print("continuidad: OK")
 finally:
     shutil.rmtree(raiz)

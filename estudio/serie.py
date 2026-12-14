@@ -187,6 +187,12 @@ class Serie:
 
 # -------------------------------------------------------------------- guion
 
+def es_la_misma_toma(antes, ahora):
+    """Solo se puede seguir sin corte en el mismo lugar y sin personajes que aparezcan de la nada."""
+    mismo_lugar = antes.get("lugar", "").lower() == ahora.get("lugar", "").lower()
+    return mismo_lugar and set(ahora["personajes"]) <= set(antes["personajes"])
+
+
 def validar_guion(guion):
     if not isinstance(guion, dict) or not isinstance(guion.get("escenas"), list) or not guion["escenas"]:
         raise ValueError("El guion necesita una lista 'escenas' con al menos una escena.")
@@ -204,8 +210,13 @@ def validar_guion(guion):
             "segundos": max(2, min(8, int(e.get("segundos") or 5))),
             "continuar": e.get("continuar") is True,
         }
+        lugar = str(e.get("lugar") or "").strip()
+        if lugar:
+            limpia["lugar"] = lugar
         if "intento" in e:
             limpia["intento"] = int(e["intento"])
+        if limpia["continuar"] and escenas and not es_la_misma_toma(escenas[-1], limpia):
+            limpia["continuar"] = False  # si no, el animador deforma una escena hasta convertirla en la otra
         escenas.append(limpia)
     return {
         "titulo": str(guion.get("titulo") or "Sin título"),
@@ -234,12 +245,15 @@ def mensajes_guion(serie, numero, idea, cuantas):
         final = f"El episodio anterior terminó así: {u['accion']} Diálogo: {u['dialogo']}"
     sistema = (
         "Eres guionista de una serie animada. Respondes SOLO con un objeto JSON válido, sin texto extra.\n"
-        'Formato: {"titulo": str, "resumen": str, "escenas": [{"accion": str, "camara": str, '
+        'Formato: {"titulo": str, "resumen": str, "escenas": [{"lugar": str, "accion": str, "camara": str, '
         '"personajes": [str], "hablante": str, "dialogo": str, "segundos": int, "continuar": bool}]}\n'
-        "Reglas: 'accion' y 'camara' en INGLÉS, concretas y visuales, con lugar y luz. "
+        "Reglas: 'lugar', 'accion' y 'camara' en INGLÉS, concretas y visuales, con luz. "
+        "'lugar' es el escenario; repite el MISMO texto en las escenas que ocurren en el mismo sitio. "
+        "En 'accion' no describas la ropa ni el aspecto de los personajes. "
         "'titulo', 'resumen' y 'dialogo' en español. Habla un solo personaje por escena y como máximo 12 palabras. "
         "'personajes' usa exactamente los nombres del reparto. 'segundos' entre 3 y 8. "
-        "'continuar' es true solo si la toma sigue sin corte desde la anterior; nunca más de 2 seguidas. "
+        "'continuar' es true solo si la toma sigue sin corte desde la anterior, en el mismo 'lugar' y sin "
+        "personajes nuevos; nunca más de 2 seguidas. "
         "El resumen cuenta lo que pasó para poder continuar la historia."
     )
     usuario = (
@@ -348,7 +362,7 @@ def reparto_de(serie, escena):
 
 
 def prompt_cuadro(serie, escena):
-    partes = [serie.datos["estilo"], escena["accion"], escena["camara"]]
+    partes = [serie.datos["estilo"], escena.get("lugar", ""), escena["accion"], escena["camara"]]
     con_foto = 0
     for p in reparto_de(serie, escena):
         if p.get("imagen"):
@@ -358,6 +372,7 @@ def prompt_cuadro(serie, escena):
             partes.append(f"{p['nombre']}: {p['descripcion']}")
     if con_foto:
         partes.append("Keep each character's face, hair, clothes and colors exactly as in the reference images")
+        partes.append("Use the same art style, linework and shading as the reference images: " + serie.datos["estilo"])
     return ". ".join(x.strip().rstrip(".") for x in partes if x.strip()) + "."
 
 
@@ -549,7 +564,9 @@ def unir(clips, destino, tamano, subtitulos=None, musica=None, vol_musica=0.15):
             capture_output=True, text=True, cwd=os.path.dirname(os.path.abspath(destino)),
         )
 
-    r = correr(f"{ajuste},subtitles={os.path.basename(subtitulos)}" if subtitulos else ajuste)
+    # en vertical la letra de serie tapaba un tercio de la imagen
+    letra = ":force_style='FontSize=11,MarginV=30'" if alto > ancho else ""
+    r = correr(f"{ajuste},subtitles={os.path.basename(subtitulos)}{letra}" if subtitulos else ajuste)
     if r.returncode and subtitulos:
         print("No se pudieron incrustar los subtítulos:", r.stderr[-200:])
         r = correr(ajuste)  # el .srt queda junto al video
